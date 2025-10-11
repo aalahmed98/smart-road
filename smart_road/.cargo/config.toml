@@ -1,0 +1,11 @@
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-L", "native=C:/SDL2/lib/x64",
+    "-l", "SDL2",
+    "-l", "SDL2main"
+]
+
+[env]
+SDL2_DIR = "C:/SDL2"
+SDL2_LIB_DIR = "C:/SDL2/lib/x64"
+SDL2_INCLUDE_DIR = "C:/SDL2/include"
