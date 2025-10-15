@@ -1,0 +1,19 @@
+# Rust
+/target/
+# Don't ignore Cargo.lock for applications (only for libraries)
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*.sublime-*
+
+# OS
+.DS_Store
+Thumbs.db
+*.tmp
+*.temp
+
+# SDL2 DLLs (since they're large and can be downloaded)
+*.dll

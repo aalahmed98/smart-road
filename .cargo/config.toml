@@ -1,8 +1,10 @@
 [target.x86_64-pc-windows-msvc]
 rustflags = [
     "-L", "native=C:/SDL2/lib/x64",
+    "-L", "native=C:/SDL2_image-2.8.8/lib/x64",
     "-l", "SDL2",
-    "-l", "SDL2main"
+    "-l", "SDL2main",
+    "-l", "SDL2_image",
 ]
 
 [env]
