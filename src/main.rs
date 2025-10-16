@@ -5,13 +5,318 @@ use sdl2::keyboard::Keycode;
 use std::time::Duration;
 use sdl2::image::LoadTexture;
 use sdl2::rect::Rect;
+use sdl2::pixels::Color;
+use std::collections::HashMap;
+
+// Car dimensions - shared across all cars
+const CAR_WIDTH: f32 = 25.0;
+const CAR_HEIGHT: f32 = 50.0;
+
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Direction {
+    North,  // Up arrow - South to North
+    South,  // Down arrow - North to South  
+    East,   // Right arrow - West to East
+    West,   // Left arrow - East to West
+}
+
+#[derive(Debug, Clone)]
+struct Waypoint {
+    x: f32,
+    y: f32,
+}
+
+#[derive(Debug, Clone)]
+struct Path {
+    waypoints: Vec<Waypoint>,
+    current_waypoint: usize,
+    is_loop: bool,
+}
+
+impl Path {
+    fn new(waypoints: Vec<Waypoint>, is_loop: bool) -> Self {
+        Self {
+            waypoints,
+            current_waypoint: 0,
+            is_loop,
+        }
+    }
+    
+    fn get_current_target(&self) -> Option<&Waypoint> {
+        self.waypoints.get(self.current_waypoint)
+    }
+    
+    fn advance_to_next(&mut self) -> bool {
+        if self.current_waypoint + 1 < self.waypoints.len() {
+            self.current_waypoint += 1;
+            true
+        } else if self.is_loop {
+            self.current_waypoint = 0;
+            true
+        } else {
+            false // Path completed
+        }
+    }
+    
+    fn is_complete(&self) -> bool {
+        !self.is_loop && self.current_waypoint >= self.waypoints.len()
+    }
+}
+
+#[derive(Debug)]
+struct Car {
+    id: u32,              
+    pos: (f32, f32),      
+    path: Path,
+    speed: f32,           // pixels per second
+    active: bool,
+}
+
+impl Car {
+    fn new(id: u32, start_pos: (f32, f32), path: Path, speed: f32) -> Self {
+        Self {
+            id,
+            pos: start_pos,
+            path,
+            speed,
+            active: true,
+        }
+    }
+    
+    fn update(&mut self, dt: f32) {
+        if !self.active || self.path.is_complete() {
+            return;
+        }
+        
+        if let Some(target) = self.path.get_current_target() {
+            let dx = target.x - self.pos.0;
+            let dy = target.y - self.pos.1;
+            let distance = (dx * dx + dy * dy).sqrt();
+            
+            if distance < 5.0 { // Close enough to waypoint
+                if !self.path.advance_to_next() {
+                    self.active = false; // Path completed
+                    return;
+                }
+            } else {
+                // Move towards current waypoint
+                let move_distance = self.speed * dt;
+                let move_ratio = (move_distance / distance).min(1.0);
+                
+                self.pos.0 += dx * move_ratio;
+                self.pos.1 += dy * move_ratio;
+            }
+        }
+    }
+    
+}
+
+struct CarManager<'a> {
+    cars: Vec<Car>,
+    car_texture: &'a sdl2::render::Texture<'a>,
+    lanes: HashMap<Direction, Vec<Path>>,
+    next_car_id: u32,
+    max_cars: usize,
+}
+
+impl<'a> CarManager<'a> {
+    fn new(car_texture: &'a sdl2::render::Texture<'a>) -> Self {
+        Self {
+            cars: Vec::new(),
+            car_texture,
+            lanes: create_directional_lanes(),
+            next_car_id: 0,
+            max_cars: 50, // Increased limit for more cars
+        }
+    }
+    
+    fn add_car(&mut self, car: Car) {
+        if self.cars.len() < self.max_cars {
+            self.cars.push(car);
+        }
+    }
+    
+    fn spawn_car_in_direction(&mut self, direction: Direction) {
+        if self.cars.len() >= self.max_cars {
+            return;
+        }
+        
+        if let Some(lanes) = self.lanes.get(&direction) {
+            let lane_index = (self.next_car_id as usize) % 3;
+            let path = lanes[lane_index].clone();
+            let start_pos = (path.waypoints[0].x, path.waypoints[0].y);
+            let speed = 150.0; // Fixed speed for simplicity
+            
+            let car = Car::new(self.next_car_id, start_pos, path, speed);
+            self.add_car(car);
+            self.next_car_id += 1;
+        }
+    }
+    
+    fn spawn_car_random(&mut self) {
+        let directions = [Direction::North, Direction::South, Direction::East, Direction::West];
+        let direction = directions[self.next_car_id as usize % 4];
+        self.spawn_car_in_direction(direction);
+    }
+    
+    fn update_all(&mut self, dt: f32) {
+        self.cars.retain(|car| car.active);
+        for car in &mut self.cars {
+            car.update(dt);
+        }
+    }
+    
+    fn render_all(&self, canvas: &mut sdl2::render::Canvas<sdl2::video::Window>) -> Result<(), String> {
+        for car in &self.cars {
+            if car.active {
+                // Flip y-axis: subtract from window height (1000) to flip coordinates
+                let flipped_y = 1000.0 - car.pos.1;
+                
+                canvas.copy(
+                    &self.car_texture, 
+                    None, 
+                    Rect::new(
+                        (car.pos.0 - CAR_WIDTH / 2.0) as i32, 
+                        (flipped_y - CAR_HEIGHT / 2.0) as i32, 
+                        CAR_WIDTH as u32, 
+                        CAR_HEIGHT as u32
+                    )
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+// Directional lane system - 4 directions, 3 lanes each = 12 total lanes
+fn create_directional_lanes() -> HashMap<Direction, Vec<Path>> {
+    let mut lanes = HashMap::new();
+    
+    // North direction (South to North) - Up arrow
+    let north_lanes = vec![
+        // left turn 
+        Path::new(vec![
+            Waypoint { x: 525.0, y: -100.0 },
+            Waypoint { x: 525.0, y: 550.0 },  
+            Waypoint { x: -100.0, y: 550.0 }, 
+        ], false),
+        
+        // stright path
+        Path::new(vec![
+            Waypoint { x: 575.0, y: -100.0 },
+            Waypoint { x: 575.0, y: 100.0 }, 
+            Waypoint { x: 575.0, y: 1100.0 }, 
+        ], false),
+        
+        // right turn
+        Path::new(vec![
+            Waypoint { x: 625.0, y: -100.0 }, 
+            Waypoint { x: 625.0, y: 400.0 }, 
+            Waypoint { x: 1200.0, y: 400.0 },
+
+        ], false),
+    ];
+    lanes.insert(Direction::North, north_lanes);
+    
+    // South direction (North to South) - Down arrow
+    let south_lanes = vec![
+        // right turn
+        Path::new(vec![
+            Waypoint { x: 375.0, y: 1100.0 }, 
+            Waypoint { x: 375.0, y: 650.0 },  
+            Waypoint { x: -100.0, y: 650.0 }, 
+        ], false),
+        
+        // stright
+        Path::new(vec![
+            Waypoint { x: 425.0, y: 1100.0 }, 
+            Waypoint { x: 425.0, y: 500.0 },  
+            Waypoint { x: 425.0, y: -100.0 }, 
+        ], false),
+        
+        // left turn
+        Path::new(vec![
+            Waypoint { x: 475.0, y: 1100.0 }, 
+            Waypoint { x: 475.0, y: 500.0 },  
+            Waypoint { x: 1100.0, y: 500.0 }, 
+        ], false),
+    ];
+    lanes.insert(Direction::South, south_lanes);
+    
+    // East direction (West to East) - Right arrow
+    let east_lanes = vec![
+        // left
+        Path::new(vec![
+            Waypoint { x: -100.0, y: 500.0 }, // Start off-screen left
+            Waypoint { x: 525.0, y: 500.0 },  // Enter screen
+            Waypoint { x: 525.0, y: 1100.0 }, // Exit off-screen right
+        ], false),
+        
+        // stright
+        Path::new(vec![
+            Waypoint { x: -100.0, y: 450.0 }, // Start off-screen left
+            Waypoint { x: 900.0, y: 450.0 },  // Enter screen, curve up
+            Waypoint { x: 1200.0, y: 450.0 }, // Exit off-screen right
+        ], false),
+        
+        // right
+        Path::new(vec![
+            Waypoint { x: -100.0, y: 400.0 }, // Start off-screen left
+            Waypoint { x: 375.0, y: 400.0 },  // Enter screen, curve down
+            Waypoint { x: 375.0, y: -100.0 }, // Exit off-screen right
+        ], false),
+    ];
+    lanes.insert(Direction::East, east_lanes);
+    
+    // West direction (East to West) - Left arrow
+    let west_lanes = vec![
+        // left
+        Path::new(vec![
+            Waypoint { x: 1100.0, y: 550.0 }, // Start off-screen right
+            Waypoint { x: 475.0, y: 550.0 },  // Enter screen
+            Waypoint { x: 475.0, y: -100.0 }, // Exit off-screen left
+        ], false),
+        
+        // stright
+        Path::new(vec![
+            Waypoint { x: 1100.0, y: 600.0 }, // Start off-screen right
+            Waypoint { x: 100.0, y: 600.0 },  // Enter screen, curve up
+            Waypoint { x: -200.0, y: 600.0 }, // Exit off-screen left
+        ], false),
+        
+        // right
+        Path::new(vec![
+            Waypoint { x: 1100.0, y: 650.0 }, // Start off-screen right
+            Waypoint { x: 625.0, y: 650.0 },  // Enter screen, curve down
+            Waypoint { x: 625.0, y: 1100.0 }, // Exit off-screen left
+        ], false),
+    ];
+    lanes.insert(Direction::West, west_lanes);
+    
+    lanes
+}
+
+// Simple grid overlay function
+fn draw_grid(canvas: &mut sdl2::render::Canvas<sdl2::video::Window>) -> Result<(), String> {
+    canvas.set_draw_color(Color::RGBA(255, 255, 255, 100));
+    
+    // Draw 10x10 grid
+    for i in 0..=10 {
+        let pos = (i * 100) as i32;
+        canvas.draw_line(sdl2::rect::Point::new(pos, 0), sdl2::rect::Point::new(pos, 1000))?;
+        canvas.draw_line(sdl2::rect::Point::new(0, pos), sdl2::rect::Point::new(1000, pos))?;
+    }
+    
+    Ok(())
+}
 
 pub fn main() -> Result<(), String> {
     let sdl_context = sdl2::init()?;
     let video_subsystem = sdl_context.video()?;
 
     let window = video_subsystem
-        .window("rust-sdl2 demo: Video", 800, 600)
+        .window("rust-sdl2 demo: Video", 1000, 1000)
         .position_centered()
         .opengl()
         .build()
@@ -23,17 +328,15 @@ pub fn main() -> Result<(), String> {
 
     let texture_creator = canvas.texture_creator();
     let bg_texture = texture_creator.load_texture("assets/road-layout.png")?;
-    
-    //temporarly position car anywhere
     let car_texture = texture_creator.load_texture("assets/car.jpg")?;
-    let mut x = 400.0;
-    let mut y = 400.0;
+    
+    // Create car manager - starts with no cars
+    let mut car_manager = CarManager::new(&car_texture);
 
-    let speed = 200.0; // pixels per second
+    // Grid toggle - press 'G' to show/hide grid
+    let mut show_grid = false;
 
     let mut last_frame = std::time::Instant::now();
-
-
     let mut event_pump = sdl_context.event_pump()?;
 
     'running: loop {
@@ -44,33 +347,50 @@ pub fn main() -> Result<(), String> {
                     keycode: Some(Keycode::Escape),
                     ..
                 } => break 'running,
+                Event::KeyDown { keycode: Some(key), .. } => {
+                    match key {
+                        Keycode::Up => {
+                            car_manager.spawn_car_in_direction(Direction::North);
+                        }
+                        Keycode::Down => {
+                            car_manager.spawn_car_in_direction(Direction::South);
+                        }
+                        Keycode::Left => {
+                            car_manager.spawn_car_in_direction(Direction::West);
+                        }
+                        Keycode::Right => {
+                            car_manager.spawn_car_in_direction(Direction::East);
+                        }
+                        Keycode::R => {
+                            car_manager.spawn_car_random();
+                        }
+                        Keycode::G => {
+                            show_grid = !show_grid;
+                        }
+                        _ => {}
+                    }
+                }
                 _ => {}
             }
         }
 
-         // --- Timing ---
-         let dt = last_frame.elapsed().as_secs_f32();
-         last_frame = std::time::Instant::now();
- 
-         // --- Movement example (smooth) ---
-         let keyboard_state = event_pump.keyboard_state();
-         if keyboard_state.is_scancode_pressed(sdl2::keyboard::Scancode::Up) {
-             y -= speed * dt;
-         }
-         if keyboard_state.is_scancode_pressed(sdl2::keyboard::Scancode::Down) {
-             y += speed * dt;
-         }
-         if keyboard_state.is_scancode_pressed(sdl2::keyboard::Scancode::Left) {
-             x -= speed * dt;
-         }
-         if keyboard_state.is_scancode_pressed(sdl2::keyboard::Scancode::Right) {
-             x += speed * dt;
-         }
- 
+        // --- Timing ---
+        let dt = last_frame.elapsed().as_secs_f32();
+        last_frame = std::time::Instant::now();
 
+        // --- Update all cars ---
+        car_manager.update_all(dt);
+
+        // --- Render ---
         canvas.clear();
         canvas.copy(&bg_texture, None, None)?;
-        canvas.copy(&car_texture, None, Rect::new(x as i32, y as i32, 50, 100))?; // draw car
+        car_manager.render_all(&mut canvas)?;
+        
+        // Draw grid overlay if enabled
+        if show_grid {
+            draw_grid(&mut canvas)?;
+        }
+        
         canvas.present();
         ::std::thread::sleep(Duration::from_millis(16));
 
