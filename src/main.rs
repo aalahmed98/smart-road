@@ -170,18 +170,64 @@ impl<'a> CarManager<'a> {
     fn render_all(&self, canvas: &mut sdl2::render::Canvas<sdl2::video::Window>) -> Result<(), String> {
         for car in &self.cars {
             if car.active {
-                // Flip y-axis: subtract from window height (1000) to flip coordinates
+                let mut angle = 0.0; // Default angle (no rotation)
+                
+                // Calculate direction vector
+                let direction = if let Some(target) = car.path.get_current_target() {
+                    let dx = target.x - car.pos.0;
+                    let dy = target.y - car.pos.1;
+                    let distance = (dx * dx + dy * dy).sqrt();
+                    if distance > 0.0 {
+                        (dx / distance, dy / distance)
+                    } else {
+                        (1.0, 0.0)
+                    }
+                } else {
+                    (1.0, 0.0)
+                };
+                
+                // Calculate angle in degrees
+                angle = direction.1.atan2(direction.0) * 180.0 / std::f32::consts::PI;
+                
+                // Adjust angle based on direction to make car face forward
+                // Since car texture has front at top, we need to adjust for each direction
+                if direction.0 > 0.0 && direction.1.abs() < 0.5 {
+                    // Moving right (East) - car should face right
+                    angle = 90.0;
+                } else if direction.0 < 0.0 && direction.1.abs() < 0.5 {
+                    // Moving left (West) - car should face left  
+                    angle = 270.0;
+                } else if direction.1 > 0.0 && direction.0.abs() < 0.5 {
+                    // Moving down (South) - car should face down
+                    angle = 0.0;
+                } else if direction.1 < 0.0 && direction.0.abs() < 0.5 {
+                    // Moving up (North) - car should face up
+                    angle = 180.0;
+                } else {
+                    // Diagonal movement - use calculated angle with offset
+                    angle += 0.0; // No offset needed for diagonal
+                }
+                
+                // Flip y-axis for rendering
                 let flipped_y = 1000.0 - car.pos.1;
                 
-                canvas.copy(
-                    &self.car_texture, 
-                    None, 
-                    Rect::new(
-                        (car.pos.0 - CAR_WIDTH / 2.0) as i32, 
-                        (flipped_y - CAR_HEIGHT / 2.0) as i32, 
-                        CAR_WIDTH as u32, 
-                        CAR_HEIGHT as u32
-                    )
+                // Create destination rectangle
+                let dest_rect = Rect::new(
+                    (car.pos.0 - CAR_WIDTH / 2.0) as i32,
+                    (flipped_y - CAR_HEIGHT / 2.0) as i32,
+                    CAR_WIDTH as u32,
+                    CAR_HEIGHT as u32
+                );
+                
+                // Copy with rotation (or without if angle is 0)
+                canvas.copy_ex(
+                    &self.car_texture,
+                    None,
+                    dest_rect,
+                    angle as f64,
+                    None,
+                    false,
+                    false
                 )?;
             }
         }
