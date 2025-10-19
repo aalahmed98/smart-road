@@ -64,22 +64,42 @@ impl Path {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SpeedState {
+    Stop,
+    Slow,
+    Cruise,
+    Fast,
+}
+
+
+impl SpeedState {
+    fn target_speed(&self) -> f32 {
+        match self {
+            SpeedState::Stop => 0.0,
+            SpeedState::Slow => 80.0,
+            SpeedState::Cruise => 150.0,
+            SpeedState::Fast => 420.0,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Car {
     id: u32,              
     pos: (f32, f32),      
     path: Path,
-    speed: f32,           // pixels per second
+    current_speed: SpeedState, //will control speed of car. 
     active: bool,
 }
 
 impl Car {
-    fn new(id: u32, start_pos: (f32, f32), path: Path, speed: f32) -> Self {
+    fn new(id: u32, start_pos: (f32, f32), path: Path, current_speed: SpeedState) -> Self {
         Self {
             id,
             pos: start_pos,
             path,
-            speed,
+            current_speed,
             active: true,
         }
     }
@@ -101,7 +121,7 @@ impl Car {
                 }
             } else {
                 // Move towards current waypoint
-                let move_distance = self.speed * dt;
+                let move_distance = self.current_speed.target_speed() * dt;
                 let move_ratio = (move_distance / distance).min(1.0);
                 
                 self.pos.0 += dx * move_ratio;
@@ -146,9 +166,7 @@ impl<'a> CarManager<'a> {
             let lane_index = (self.next_car_id as usize) % 3;
             let path = lanes[lane_index].clone();
             let start_pos = (path.waypoints[0].x, path.waypoints[0].y);
-            let speed = 150.0; // Fixed speed for simplicity
-            
-            let car = Car::new(self.next_car_id, start_pos, path, speed);
+            let car = Car::new(self.next_car_id, start_pos, path, SpeedState::Fast);
             self.add_car(car);
             self.next_car_id += 1;
         }
