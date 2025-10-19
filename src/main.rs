@@ -137,6 +137,10 @@ struct Car {
     path: Path,
     speed_controller: SpeedController, 
     active: bool,
+    s_now: f32,
+    s_target: f32,    // path distance
+    t_target: f32,    // absolute time you want to be at s_target 
+    Kp: f32,          // to control speed increase/decrease (for smooth changes in speed)
 }
 
 impl Car {
@@ -147,6 +151,10 @@ impl Car {
             path,
             speed_controller: SpeedController::new(initial_speed),
             active: true,
+            s_now: 0.0, 
+            s_target: 150.0,
+            t_target: 5.0,    
+            Kp: 0.8,          // Tune this between 0.5-1.2
         }
     }
     
@@ -171,11 +179,28 @@ impl Car {
                 let move_distance = self.speed_controller.get_speed() * dt;
                 let move_ratio = (move_distance / distance).min(1.0);
                 
+                let distance_moved  = move_ratio * distance;
+                self.s_now += distance_moved;
+
                 self.pos.0 += dx * move_ratio;
                 self.pos.1 += dy * move_ratio;
             }
-
             
+            // Time-to-target controller
+            let ds = (self.s_target - self.s_now).max(0.001); // Remaining distance
+            let current_speed = self.speed_controller.get_speed();
+            let t_pred = ds / current_speed.max(0.001); // Predicted arrival time
+            let e = t_pred - self.t_target; // Timing error (positive = late, negative = early)
+
+            let v_adjustment = -self.Kp * e;
+            let new_v_target = self.speed_controller.v_target + v_adjustment;
+            self.speed_controller.v_target = new_v_target.max(self.speed_controller.v_min).min(self.speed_controller.v_max);
+            
+            // Roll target forward when reached
+            if self.s_now >= self.s_target {
+                self.s_target += 150.0; // Move target 150 pixels ahead
+                self.t_target += 150.0 / 150.0; // Adjust time based on nominal speed
+            }
         }
     }
     
