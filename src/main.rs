@@ -84,22 +84,68 @@ impl SpeedState {
     }
 }
 
+#[derive(Debug, Clone)]
+struct SpeedController {
+    v_min: f32,
+    v_max: f32,
+    a_accel: f32,
+    a_brake: f32,
+    v_target: f32,
+    current_speed: f32,
+}
+
+impl SpeedController {
+    fn new(initial_speed: f32) -> Self {
+        Self {
+            v_min: 60.0,
+            v_max: 220.0,
+            a_accel: 500.0,
+            a_brake: -800.0,
+            v_target: initial_speed,
+            current_speed: initial_speed,
+        }
+    }
+    
+    fn update(&mut self, dt: f32) {
+        // Calculate desired speed change
+        let dv = self.v_target - self.current_speed;
+
+        // Apply acceleration limits
+        let dv_limited = if dv > 0.0 {
+            dv.min(self.a_accel * dt)
+        } else if dv < 0.0 {
+            dv.max(self.a_brake * dt)
+        } else {
+            dv
+        };
+
+        // Update speed and clamp to limits
+        self.current_speed = (self.current_speed + dv_limited)
+            .max(self.v_min)
+            .min(self.v_max);
+    }
+    
+    fn get_speed(&self) -> f32 {
+        self.current_speed
+    }
+}
+
 #[derive(Debug)]
 struct Car {
     id: u32,              
     pos: (f32, f32),      
     path: Path,
-    current_speed: SpeedState, //will control speed of car. 
+    speed_controller: SpeedController, 
     active: bool,
 }
 
 impl Car {
-    fn new(id: u32, start_pos: (f32, f32), path: Path, current_speed: SpeedState) -> Self {
+    fn new(id: u32, start_pos: (f32, f32), path: Path, initial_speed: f32) -> Self {
         Self {
             id,
             pos: start_pos,
             path,
-            current_speed,
+            speed_controller: SpeedController::new(initial_speed),
             active: true,
         }
     }
@@ -120,13 +166,16 @@ impl Car {
                     return;
                 }
             } else {
-                // Move towards current waypoint
-                let move_distance = self.current_speed.target_speed() * dt;
+                // Update speed controller to change speed
+                self.speed_controller.update(dt);
+                let move_distance = self.speed_controller.get_speed() * dt;
                 let move_ratio = (move_distance / distance).min(1.0);
                 
                 self.pos.0 += dx * move_ratio;
                 self.pos.1 += dy * move_ratio;
             }
+
+            
         }
     }
     
@@ -166,7 +215,7 @@ impl<'a> CarManager<'a> {
             let lane_index = (self.next_car_id as usize) % 3;
             let path = lanes[lane_index].clone();
             let start_pos = (path.waypoints[0].x, path.waypoints[0].y);
-            let car = Car::new(self.next_car_id, start_pos, path, SpeedState::Fast);
+            let car = Car::new(self.next_car_id, start_pos, path, 150.0); //150.0 is initial speed. it can be changed to make cars spawn with a faster initial speed
             self.add_car(car);
             self.next_car_id += 1;
         }
