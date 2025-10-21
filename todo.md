@@ -11,10 +11,14 @@
 - **Add "time-to-target" calculations** (add it to speed controller)
 - **Use it to cross check** other paths to ensure no car will collide mid route
 
-## **Phase D** 🚧 **(IN PROGRESS)**
+## **Phase D** ✅ **(COMPLETED)**
 - **Test controller** and make collision stats
+- **Collision detection system** with visual indicators
+- **Intersection-based collision detection** (only in intersection area)
+- **Collision statistics tracking** (global and per-car)
+- **Visual feedback** (red circles for collisions, yellow for near-misses)
 
-## **Phase E** 📋 **(PENDING)**
+## **Phase E** 🚧 **(IN PROGRESS)**
 - **Add conflict point detection**
 - **Logic to see who must yield first**
 
@@ -24,4 +28,4 @@
 
 ---
 
-### **Progress: 3/6 Phases Complete** 🎯
+### **Progress: 4/6 Phases Complete** 🎯

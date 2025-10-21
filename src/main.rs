@@ -11,6 +11,8 @@ use std::collections::HashMap;
 // Car dimensions - shared across all cars
 const CAR_WIDTH: f32 = 25.0;
 const CAR_HEIGHT: f32 = 50.0;
+const COLLISION_RADIUS: f32 = 30.0;
+const NEAR_MISS_RADIUS: f32 = 60.0;
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -141,6 +143,18 @@ struct Car {
     s_target: f32,    // path distance
     t_target: f32,    // absolute time you want to be at s_target 
     Kp: f32,          // to control speed increase/decrease (for smooth changes in speed)
+    collision_radius: f32,
+    near_miss_count: u32,
+    collision_count: u32,
+    is_colliding: bool,
+    is_near_miss: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CollisionStatus {
+    None,
+    NearMiss,
+    Collision,
 }
 
 impl Car {
@@ -155,6 +169,11 @@ impl Car {
             s_target: 150.0,
             t_target: 5.0,    
             Kp: 0.8,          // Tune this between 0.5-1.2
+            collision_radius: COLLISION_RADIUS,
+            near_miss_count: 0,
+            collision_count: 0,
+            is_colliding: false,
+            is_near_miss: false,
         }
     }
     
@@ -204,7 +223,50 @@ impl Car {
         }
     }
     
+    fn check_collision(car1: &Car, car2: &Car) -> CollisionStatus {
+        // Don't check collision with self
+        if car1.id == car2.id {
+            return CollisionStatus::None;
+        }
+    
+        // Only check active cars
+        if !car1.active || !car2.active {
+            return CollisionStatus::None;
+        }
+
+        // Check if both cars are within the intersection area
+        // Intersection box: (325, 360) to (675, 700)
+        let intersection_x_min = 325.0;
+        let intersection_x_max = 675.0;
+        let intersection_y_min = 360.0;
+        let intersection_y_max = 700.0;
+        
+        let car1_in_intersection = car1.pos.0 >= intersection_x_min && car1.pos.0 <= intersection_x_max &&
+                                  car1.pos.1 >= intersection_y_min && car1.pos.1 <= intersection_y_max;
+        
+        let car2_in_intersection = car2.pos.0 >= intersection_x_min && car2.pos.0 <= intersection_x_max &&
+                                  car2.pos.1 >= intersection_y_min && car2.pos.1 <= intersection_y_max;
+        
+        // Only check collisions if both cars are in the intersection
+        if !car1_in_intersection || !car2_in_intersection {
+            return CollisionStatus::None;
+        }
+
+        let dx = car1.pos.0 - car2.pos.0;
+        let dy = car1.pos.1 - car2.pos.1;
+        let distance = (dx * dx + dy * dy).sqrt();
+
+        // Check thresholds
+        if distance < COLLISION_RADIUS {
+            CollisionStatus::Collision
+        } else if distance < NEAR_MISS_RADIUS {
+            CollisionStatus::NearMiss
+        } else {
+            CollisionStatus::None
+        }
+    }
 }
+
 
 struct CarManager<'a> {
     cars: Vec<Car>,
@@ -212,6 +274,9 @@ struct CarManager<'a> {
     lanes: HashMap<Direction, Vec<Path>>,
     next_car_id: u32,
     max_cars: usize,
+    total_collisions: u32,
+    total_near_misses: u32,
+    collision_pairs: Vec<(u32, u32)>,  // Track which car IDs collided
 }
 
 impl<'a> CarManager<'a> {
@@ -222,6 +287,9 @@ impl<'a> CarManager<'a> {
             lanes: create_directional_lanes(),
             next_car_id: 0,
             max_cars: 50, // Increased limit for more cars
+            total_collisions: 0,
+            total_near_misses: 0,
+            collision_pairs: Vec::new(),
         }
     }
     
@@ -253,12 +321,15 @@ impl<'a> CarManager<'a> {
     }
     
     fn update_all(&mut self, dt: f32) {
+        // Remove inactive cars first
         self.cars.retain(|car| car.active);
+        
         for car in &mut self.cars {
             car.update(dt);
         }
+        // Check for collisions after all cars have moved
+        self.check_all_collisions();
     }
-    
     fn render_all(&self, canvas: &mut sdl2::render::Canvas<sdl2::video::Window>) -> Result<(), String> {
         for car in &self.cars {
             if car.active {
@@ -323,6 +394,121 @@ impl<'a> CarManager<'a> {
                 )?;
             }
         }
+        Ok(())
+    }
+
+    fn check_all_collisions(&mut self) {
+        // Reset visual states first
+        for car in &mut self.cars {
+            car.is_colliding = false;
+            car.is_near_miss = false;
+        }
+        
+        // Clear previous collision pairs
+        self.collision_pairs.clear();
+        
+        for i in 0..self.cars.len() {
+            for j in (i + 1)..self.cars.len() {
+                let collision_status = Car::check_collision(&self.cars[i], &self.cars[j]);
+                
+                match collision_status {
+                    CollisionStatus::Collision => {
+                        self.cars[i].collision_count += 1;
+                        self.cars[j].collision_count += 1;
+                        
+                        // Set visual states
+                        self.cars[i].is_colliding = true;
+                        self.cars[j].is_colliding = true;
+                        
+                        // Update global statistics
+                        self.total_collisions += 1;
+                        self.collision_pairs.push((self.cars[i].id, self.cars[j].id));
+                    }
+                    CollisionStatus::NearMiss => {
+                        self.cars[i].near_miss_count += 1;
+                        self.cars[j].near_miss_count += 1;
+                        
+                        // Set visual states
+                        self.cars[i].is_near_miss = true;
+                        self.cars[j].is_near_miss = true;
+                        
+                        // Update global statistics
+                        self.total_near_misses += 1;
+                    }
+                    CollisionStatus::None => {
+
+                    }
+                }
+            }
+        }
+    }
+    
+    fn get_stats(&self) -> (u32, u32, usize, u32) {
+        let active_cars = self.cars.len();
+        let total_cars_spawned = self.next_car_id;
+        (self.total_collisions, self.total_near_misses, active_cars, total_cars_spawned)
+    }
+    
+    fn draw_collision_indicators(&self, canvas: &mut sdl2::render::Canvas<sdl2::video::Window>) -> Result<(), String> {
+        for car in &self.cars {
+            if car.active {
+                let flipped_y = 1000.0 - car.pos.1;
+                
+                if car.is_colliding {
+                    // Draw red circle for collision
+                    canvas.set_draw_color(Color::RGBA(255, 0, 0, 150));
+                    // Draw circle around car
+                    self.draw_circle(canvas, car.pos.0 as i32, flipped_y as i32, COLLISION_RADIUS as i32)?;
+                } else if car.is_near_miss {
+                    // Draw yellow circle for near-miss
+                    canvas.set_draw_color(Color::RGBA(255, 255, 0, 150));
+                    self.draw_circle(canvas, car.pos.0 as i32, flipped_y as i32, NEAR_MISS_RADIUS as i32)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    
+    fn draw_circle(&self, canvas: &mut sdl2::render::Canvas<sdl2::video::Window>, center_x: i32, center_y: i32, radius: i32) -> Result<(), String> {
+        for angle in 0..360 {
+            let rad = (angle as f32) * std::f32::consts::PI / 180.0;
+            let x = center_x + (radius as f32 * rad.cos()) as i32;
+            let y = center_y + (radius as f32 * rad.sin()) as i32;
+            
+            if x >= 0 && x < 1000 && y >= 0 && y < 1000 {
+                canvas.draw_point(sdl2::rect::Point::new(x, y))?;
+            }
+        }
+        Ok(())
+    }
+    
+    fn draw_intersection_markers(&self, canvas: &mut sdl2::render::Canvas<sdl2::video::Window>) -> Result<(), String> {
+        // Draw red dots to mark intersection area corners
+        canvas.set_draw_color(Color::RGBA(255, 0, 0, 255));
+        
+
+        self.draw_red_dot(canvas, 675.0, 700.0)?;
+        self.draw_red_dot(canvas, 325.0, 700.0)?;
+        self.draw_red_dot(canvas, 675.0, 360.0)?;
+        self.draw_red_dot(canvas, 325.0, 360.0)?;
+        
+        
+        Ok(())
+    }
+    
+    fn draw_red_dot(&self, canvas: &mut sdl2::render::Canvas<sdl2::video::Window>, x: f32, y: f32) -> Result<(), String> {
+        // Flip y-coordinate for rendering (assuming your coordinates are from bottom-left origin)
+        let flipped_y = 1000.0 - y;
+        
+        // Draw a bigger circle around the point to make it more visible (3x bigger)
+        for i in -10..=10 {
+            for j in -10..=10 {
+                if i*i + j*j <= 100 { // Bigger circle (radius 10 instead of 3)
+                    canvas.draw_point(sdl2::rect::Point::new((x as i32) + i, (flipped_y as i32) + j))?;
+                }
+            }
+        }
+        
         Ok(())
     }
 }
@@ -523,6 +709,10 @@ pub fn main() -> Result<(), String> {
         canvas.clear();
         canvas.copy(&bg_texture, None, None)?;
         car_manager.render_all(&mut canvas)?;
+        car_manager.draw_collision_indicators(&mut canvas)?; 
+        car_manager.draw_intersection_markers(&mut canvas)?; // Draw red dots for intersection mapping
+
+        
         
         // Draw grid overlay if enabled
         if show_grid {
