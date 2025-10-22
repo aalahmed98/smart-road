@@ -19,8 +19,10 @@
 - **Visual feedback** (red circles for collisions, yellow for near-misses)
 
 ## **Phase E** 🚧 **(IN PROGRESS)**
-- **Add conflict point detection**
-- **Logic to see who must yield first**
+- **Implement radar system** for real-time vehicle detection in intersection
+- **Add SAT collision detection** with rectangular hitboxes for cars
+- **Create priority/yield logic** based on arrival time and traffic rules
+- **Integrate conflict detection** with speed controller for yielding cars
 
 ## **Phase F** 📋 **(PENDING)**
 - **Make a safety guard** that when all else fails, stop the car to avoid collision
