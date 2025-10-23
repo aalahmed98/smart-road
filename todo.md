@@ -18,11 +18,14 @@
 - **Collision statistics tracking** (global and per-car)
 - **Visual feedback** (red circles for collisions, yellow for near-misses)
 
-## **Phase E** 🚧 **(IN PROGRESS)**
+## **Phase E** ✅ **(COMPLETED)**
 - **Implement radar system** for real-time vehicle detection in intersection
 - **Add SAT collision detection** with rectangular hitboxes for cars
 - **Create priority/yield logic** based on arrival time and traffic rules
 - **Integrate conflict detection** with speed controller for yielding cars
+- **Distance-based warning system** with green (200px) and red (100px) hitboxes
+- **Speed control based on warning states** using SpeedState enum
+- **Visual feedback** with color-coded hitboxes (green/red/white)
 
 ## **Phase F** 📋 **(PENDING)**
 - **Make a safety guard** that when all else fails, stop the car to avoid collision
@@ -30,4 +33,4 @@
 
 ---
 
-### **Progress: 4/6 Phases Complete** 🎯
+### **Progress: 5/6 Phases Complete** 🎯
