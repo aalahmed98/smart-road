@@ -69,6 +69,105 @@ impl<'a> CarManager<'a> {
     pub fn draw_collision_indicators(&self, canvas: &mut Canvas<Window>) -> Result<(), String> {
         if self.show_hitboxes {
             self.draw_hitboxes(canvas)?;
+            self.draw_stats(canvas)?;
+        }
+        Ok(())
+    }
+    
+    fn draw_stats(&self, canvas: &mut Canvas<Window>) -> Result<(), String> {
+        let (collisions, near_misses, active_cars, total_spawned) = self.get_stats();
+        
+        // Set text color
+        canvas.set_draw_color(Color::RGBA(255, 255, 255, 255));
+        
+        // Draw background rectangle for stats
+        let stats_rect = Rect::new(10, 10, 300, 120);
+        canvas.set_draw_color(Color::RGBA(0, 0, 0, 150));
+        canvas.fill_rect(stats_rect)?;
+        
+        // Draw border
+        canvas.set_draw_color(Color::RGBA(255, 255, 255, 255));
+        canvas.draw_rect(stats_rect)?;
+        
+        // Draw stats text (simple pixel-based text for now)
+        self.draw_text(canvas, 20, 25, &format!("Collisions: {}", collisions))?;
+        self.draw_text(canvas, 20, 45, &format!("Near Misses: {}", near_misses))?;
+        self.draw_text(canvas, 20, 65, &format!("Active Cars: {}", active_cars))?;
+        self.draw_text(canvas, 20, 85, &format!("Total Spawned: {}", total_spawned))?;
+        self.draw_text(canvas, 20, 105, "Press H to toggle")?;
+        
+        Ok(())
+    }
+    
+    fn draw_text(&self, canvas: &mut Canvas<Window>, x: i32, y: i32, text: &str) -> Result<(), String> {
+        // Simple pixel-based text rendering
+        // This is a basic implementation - in a real project you'd use TTF fonts
+        let mut char_x = x;
+        for ch in text.chars() {
+            self.draw_char(canvas, char_x, y, ch)?;
+            char_x += 8; // Character width
+        }
+        Ok(())
+    }
+    
+    fn draw_char(&self, canvas: &mut Canvas<Window>, x: i32, y: i32, ch: char) -> Result<(), String> {
+        // Simple 8x8 pixel font for basic characters
+        let pixels = match ch {
+            '0' => [0x3C, 0x66, 0x6E, 0x76, 0x66, 0x66, 0x3C, 0x00],
+            '1' => [0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00],
+            '2' => [0x3C, 0x66, 0x06, 0x0C, 0x18, 0x30, 0x7E, 0x00],
+            '3' => [0x3C, 0x66, 0x06, 0x1C, 0x06, 0x66, 0x3C, 0x00],
+            '4' => [0x06, 0x0E, 0x1E, 0x66, 0x7F, 0x06, 0x06, 0x00],
+            '5' => [0x7E, 0x60, 0x7C, 0x06, 0x06, 0x66, 0x3C, 0x00],
+            '6' => [0x3C, 0x66, 0x60, 0x7C, 0x66, 0x66, 0x3C, 0x00],
+            '7' => [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x00],
+            '8' => [0x3C, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x3C, 0x00],
+            '9' => [0x3C, 0x66, 0x66, 0x3E, 0x06, 0x66, 0x3C, 0x00],
+            'A' => [0x3C, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x66, 0x00],
+            'B' => [0x7C, 0x66, 0x66, 0x7C, 0x66, 0x66, 0x7C, 0x00],
+            'C' => [0x3C, 0x66, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00],
+            'D' => [0x78, 0x6C, 0x66, 0x66, 0x66, 0x6C, 0x78, 0x00],
+            'E' => [0x7E, 0x60, 0x60, 0x7C, 0x60, 0x60, 0x7E, 0x00],
+            'F' => [0x7E, 0x60, 0x60, 0x7C, 0x60, 0x60, 0x60, 0x00],
+            'G' => [0x3C, 0x66, 0x60, 0x6E, 0x66, 0x66, 0x3C, 0x00],
+            'H' => [0x66, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x66, 0x00],
+            'I' => [0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00],
+            'L' => [0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00],
+            'M' => [0x63, 0x77, 0x7F, 0x6B, 0x63, 0x63, 0x63, 0x00],
+            'N' => [0x66, 0x76, 0x7E, 0x7E, 0x6E, 0x66, 0x66, 0x00],
+            'O' => [0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00],
+            'P' => [0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x00],
+            'R' => [0x7C, 0x66, 0x66, 0x7C, 0x6C, 0x66, 0x66, 0x00],
+            'S' => [0x3C, 0x66, 0x60, 0x3C, 0x06, 0x66, 0x3C, 0x00],
+            'T' => [0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00],
+            'U' => [0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00],
+            'V' => [0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00],
+            'W' => [0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x00],
+            'Y' => [0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x18, 0x00],
+            'Z' => [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x7E, 0x00],
+            'a' => [0x00, 0x00, 0x3C, 0x06, 0x3E, 0x66, 0x3E, 0x00],
+            'c' => [0x00, 0x00, 0x3C, 0x66, 0x60, 0x66, 0x3C, 0x00],
+            'e' => [0x00, 0x00, 0x3C, 0x66, 0x7E, 0x60, 0x3C, 0x00],
+            'h' => [0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00],
+            'i' => [0x18, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3C, 0x00],
+            'l' => [0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00],
+            'n' => [0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00],
+            'o' => [0x00, 0x00, 0x3C, 0x66, 0x66, 0x66, 0x3C, 0x00],
+            'r' => [0x00, 0x00, 0x7C, 0x66, 0x60, 0x60, 0x60, 0x00],
+            's' => [0x00, 0x00, 0x3E, 0x60, 0x3C, 0x06, 0x7C, 0x00],
+            't' => [0x30, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x1C, 0x00],
+            'u' => [0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00],
+            ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+            ':' => [0x00, 0x00, 0x18, 0x00, 0x00, 0x18, 0x00, 0x00],
+            _ => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        };
+        
+        for row in 0..8 {
+            for col in 0..8 {
+                if (pixels[row] >> (7 - col)) & 1 != 0 {
+                    canvas.draw_point(sdl2::rect::Point::new(x + col as i32, y + row as i32))?;
+                }
+            }
         }
         Ok(())
     }
@@ -76,57 +175,29 @@ impl<'a> CarManager<'a> {
     fn draw_hitboxes(&self, canvas: &mut Canvas<Window>) -> Result<(), String> {
         for car in &self.cars {
             if car.active {
-                // Calculate car's rotation angle
-                let rotation = if let Some(target) = car.path.get_current_target() {
-                    let dx = target.x - car.pos.0;
-                    let dy = target.y - car.pos.1;
-                    let distance = (dx * dx + dy * dy).sqrt();
-                    
-                    if distance > 0.0 {
-                        let direction = (dx / distance, dy / distance);
-                        
-                        if direction.0 > 0.0 && direction.1.abs() < 0.5 {
-                            std::f32::consts::PI / 2.0
-                        } else if direction.0 < 0.0 && direction.1.abs() < 0.5 {
-                            3.0 * std::f32::consts::PI / 2.0
-                        } else if direction.1 > 0.0 && direction.0.abs() < 0.5 {
-                            0.0
-                        } else if direction.1 < 0.0 && direction.0.abs() < 0.5 {
-                            std::f32::consts::PI
-                        } else {
-                            dy.atan2(dx)
-                        }
-                    } else {
-                        0.0
-                    }
-                } else {
-                    0.0
-                };
-                
-                // Create hitbox (50% bigger than car)
-                let hitbox = Hitbox {
-                    center: car.pos,
-                    width: CAR_WIDTH * 1.5,
-                    height: CAR_HEIGHT * 1.5,
-                    rotation,
-                };
-                
-                // Determine hitbox color based on car status
-                let color = if car.is_colliding {
-                    Color::RGBA(255, 0, 0, 200)
+                // Draw collision hitbox (car size) - solid color
+                let collision_hitbox = car.get_collision_hitbox();
+                let collision_color = if car.is_colliding {
+                    Color::RGBA(255, 0, 0, 255)  // Red for collision
                 } else if car.is_near_miss {
-                    Color::RGBA(255, 255, 0, 200)
-                } else if car.warning_state == WarningState::Red {
-                    Color::RGBA(255, 0, 0, 200)
-                } else if car.warning_state == WarningState::Green {
-                    Color::RGBA(0, 255, 0, 200)
-                } else if car.is_yielding {
-                    Color::RGBA(255, 165, 0, 200)
+                    Color::RGBA(255, 255, 0, 255)  // Yellow for near-miss
                 } else {
-                    Color::RGBA(255, 255, 255, 200)
+                    Color::RGBA(100, 100, 100, 150)  // Gray for normal collision hitbox
                 };
+                self.draw_rotated_rectangle(canvas, &collision_hitbox, collision_color)?;
                 
-                self.draw_rotated_rectangle(canvas, &hitbox, color)?;
+                // Draw radar hitbox (1.5x width, 2x height) - semi-transparent
+                let radar_hitbox = car.get_radar_hitbox();
+                let radar_color = if car.warning_state == WarningState::Red {
+                    Color::RGBA(255, 0, 0, 100)  // Red warning
+                } else if car.warning_state == WarningState::Green {
+                    Color::RGBA(0, 255, 0, 100)  // Green warning
+                } else if car.is_yielding {
+                    Color::RGBA(255, 165, 0, 100)  // Orange for yielding
+                } else {
+                    Color::RGBA(0, 0, 255, 80)  // Blue for normal radar
+                };
+                self.draw_rotated_rectangle(canvas, &radar_hitbox, radar_color)?;
             }
         }
         Ok(())

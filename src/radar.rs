@@ -186,18 +186,18 @@ impl RadarSystem {
         let rotation1 = self.calculate_rotation(car1.velocity);
         let rotation2 = self.calculate_rotation(car2.velocity);
         
-        // Create hitboxes for both cars (50% bigger than car)
+        // Create radar hitboxes for both cars (1.5x width, 2x height)
         let hitbox1 = Hitbox {
             center: car1.position,
-            width: CAR_WIDTH * 1.5,  // 50% bigger
-            height: CAR_HEIGHT * 1.5,  // 50% bigger
+            width: CAR_WIDTH * 1.5,  // 1.5x width
+            height: CAR_HEIGHT * 2.0,  // 2x height
             rotation: rotation1,
         };
         
         let hitbox2 = Hitbox {
             center: car2.position,
-            width: CAR_WIDTH * 1.5,  // 50% bigger
-            height: CAR_HEIGHT * 1.5,  // 50% bigger
+            width: CAR_WIDTH * 1.5,  // 1.5x width
+            height: CAR_HEIGHT * 2.0,  // 2x height
             rotation: rotation2,
         };
         

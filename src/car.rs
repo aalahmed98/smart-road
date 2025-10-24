@@ -97,8 +97,18 @@ impl Car {
         }
     }
     
-    pub fn get_hitbox(&self) -> Hitbox {
-        let rotation = if let Some(target) = self.path.get_current_target() {
+    pub fn get_collision_hitbox(&self) -> Hitbox {
+        let rotation = self.get_rotation();
+        Hitbox::from_car_position(self.pos, rotation)
+    }
+    
+    pub fn get_radar_hitbox(&self) -> Hitbox {
+        let rotation = self.get_rotation();
+        Hitbox::from_car_radar(self.pos, rotation)
+    }
+    
+    fn get_rotation(&self) -> f32 {
+        if let Some(target) = self.path.get_current_target() {
             let dx = target.x - self.pos.0;
             let dy = target.y - self.pos.1;
             let distance = (dx * dx + dy * dy).sqrt();
@@ -128,9 +138,7 @@ impl Car {
             }
         } else {
             0.0  // Default to no rotation
-        };
-        
-        Hitbox::from_car_position(self.pos, rotation)
+        }
     }
     
     pub fn check_collision(car1: &Car, car2: &Car) -> CollisionStatus {
