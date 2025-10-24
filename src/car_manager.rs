@@ -17,6 +17,7 @@ pub struct CarManager<'a> {
     pub total_collisions: u32,
     pub total_near_misses: u32,
     pub collision_pairs: Vec<(u32, u32)>,
+    pub active_collision_pairs: Vec<(u32, u32)>,  // Track currently colliding pairs
     pub radar_system: RadarSystem,
     pub conflict_detector: ConflictDetector,
     pub show_hitboxes: bool,
@@ -33,6 +34,7 @@ impl<'a> CarManager<'a> {
             total_collisions: 0,
             total_near_misses: 0,
             collision_pairs: Vec::new(),
+            active_collision_pairs: Vec::new(),
             radar_system: RadarSystem::new(),
             conflict_detector: ConflictDetector::new(1.0),
             show_hitboxes: false,
@@ -83,15 +85,28 @@ impl<'a> CarManager<'a> {
         // Detect cars in intersection
         self.radar_system.detect_cars(&self.cars);
         
-        // Detect conflicts and set yielding status
+        // Detect conflicts and set yielding status (keep for now, we'll phase this out)
         let conflicts = self.radar_system.detect_conflicts(self.conflict_detector.prediction_time);
         if !conflicts.is_empty() {
             println!("Detected {} conflicts", conflicts.len());
         }
         self.resolve_conflicts(conflicts);
         
-        for car in &mut self.cars {
-            car.update(dt);
+        // Update cars with RVO collision avoidance
+        // Collect all car data to avoid borrow conflicts
+        let all_cars_data: Vec<(u32, (f32, f32), f32)> = self.cars.iter()
+            .filter(|car| car.active)
+            .map(|car| (car.id, car.pos, car.speed_controller.get_speed()))
+            .collect();
+        
+        for i in 0..self.cars.len() {
+            if self.cars[i].active {
+                // Calculate RVO velocity using collected data
+                let rvo_velocity = self.cars[i].calculate_rvo_velocity_simple(dt, &all_cars_data);
+                
+                // Apply RVO velocity with directional changes
+                self.cars[i].apply_rvo_velocity(rvo_velocity, dt);
+            }
         }
         
         // Check for collisions after all cars have moved
@@ -108,38 +123,63 @@ impl<'a> CarManager<'a> {
         // Clear previous collision pairs
         self.collision_pairs.clear();
         
+        // Track current frame's collisions
+        let mut current_collisions = Vec::new();
+        let mut current_near_misses = Vec::new();
+        
         for i in 0..self.cars.len() {
             for j in (i + 1)..self.cars.len() {
                 let collision_status = Car::check_collision(&self.cars[i], &self.cars[j]);
+                let car1_id = self.cars[i].id;
+                let car2_id = self.cars[j].id;
+                let pair = if car1_id < car2_id { (car1_id, car2_id) } else { (car2_id, car1_id) };
                 
                 match collision_status {
                     CollisionStatus::Collision => {
-                        self.cars[i].collision_count += 1;
-                        self.cars[j].collision_count += 1;
-                        
                         // Set visual states
                         self.cars[i].is_colliding = true;
                         self.cars[j].is_colliding = true;
                         
-                        // Update global statistics
-                        self.total_collisions += 1;
-                        self.collision_pairs.push((self.cars[i].id, self.cars[j].id));
+                        // Only count collision if this pair wasn't colliding before
+                        if !self.active_collision_pairs.contains(&pair) {
+                            self.cars[i].collision_count += 1;
+                            self.cars[j].collision_count += 1;
+                            self.total_collisions += 1;
+                            self.collision_pairs.push(pair);
+                            println!("New collision: Car {} and Car {}", car1_id, car2_id);
+                        }
+                        
+                        // Track this collision for next frame
+                        current_collisions.push(pair);
                     }
                     CollisionStatus::NearMiss => {
-                        self.cars[i].near_miss_count += 1;
-                        self.cars[j].near_miss_count += 1;
-                        
                         // Set visual states
                         self.cars[i].is_near_miss = true;
                         self.cars[j].is_near_miss = true;
                         
-                        // Update global statistics
-                        self.total_near_misses += 1;
+                        // Only count near miss if this pair wasn't in near miss before
+                        if !current_near_misses.contains(&pair) {
+                            self.cars[i].near_miss_count += 1;
+                            self.cars[j].near_miss_count += 1;
+                            self.total_near_misses += 1;
+                        }
+                        
+                        // Track this near miss for next frame
+                        current_near_misses.push(pair);
                     }
-                    CollisionStatus::None => {}
+                    CollisionStatus::None => {
+                        // Cars are no longer colliding - remove from active pairs if they were
+                        if let Some(pos) = self.active_collision_pairs.iter().position(|&x| x == pair) {
+                            self.active_collision_pairs.remove(pos);
+                            println!("Collision ended: Car {} and Car {}", car1_id, car2_id);
+                        }
+                    }
                 }
             }
         }
+        
+        // Update active collision pairs for next frame
+        self.active_collision_pairs = current_collisions;
     }
     
     pub fn get_stats(&self) -> (u32, u32, usize, u32) {

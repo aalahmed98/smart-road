@@ -27,17 +27,22 @@
 - **Speed control based on warning states** using SpeedState enum
 - **Visual feedback** with color-coded hitboxes (green/red/white)
 
-## **Phase F** 📋 **(PENDING)**
+## **Phase F** ✅ **(COMPLETED)**
 - **Reciprocal Velocity Obstacles (RVO) - Primary Algorithm**
 - **Purpose**: Enable smooth, natural collision avoidance between multiple cars
 - **Expected Outcome**: Cars flow around each other naturally without deadlocks
 - **Implementation**:
-  - Add `calculate_rvo_velocity()` method to Car
-  - Implement reciprocal avoidance vectors (each car takes 50% responsibility)
-  - Add detection radius (150px) for nearby car consideration
-  - Calculate perpendicular avoidance directions (left/right preference)
+  - ✅ Add `calculate_rvo_velocity_simple()` method to Car
+  - ✅ Implement reciprocal avoidance vectors (each car takes 50% responsibility)
+  - ✅ Add intersection-based RVO (only applies inside intersection area)
+  - ✅ Add detection radius (150px) for nearby car consideration
+  - ✅ Calculate perpendicular avoidance directions (left/right preference)
+  - ✅ Add `apply_rvo_velocity()` method with directional changes
+  - ✅ Add `is_in_intersection()` method for intersection detection
+  - ✅ Visual feedback with yellow radar hitboxes in intersection mode
+  - ✅ Clean speed management (full speed outside, RVO-controlled inside)
 
-## **Phase G** 📋 **(PENDING)**
+## **Phase G** 🔄 **(IN PROGRESS)**
 - **Time-to-Collision (TTC) - Emergency Braking**
 - **Purpose**: Handle high-speed scenarios and emergency situations
 - **Expected Outcome**: Cars brake safely when collision is imminent
@@ -104,4 +109,4 @@
 
 ---
 
-### **Progress: 5/12 Phases Complete** 🎯
+### **Progress: 6/12 Phases Complete** 🎯

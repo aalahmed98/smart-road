@@ -194,6 +194,8 @@ impl<'a> CarManager<'a> {
                     Color::RGBA(0, 255, 0, 100)  // Green warning
                 } else if car.is_yielding {
                     Color::RGBA(255, 165, 0, 100)  // Orange for yielding
+                } else if car.is_in_intersection() {
+                    Color::RGBA(255, 255, 0, 100)  // Yellow for intersection
                 } else {
                     Color::RGBA(0, 0, 255, 80)  // Blue for normal radar
                 };
