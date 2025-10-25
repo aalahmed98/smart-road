@@ -27,6 +27,10 @@ pub struct Car {
     pub warning_state: WarningState, // Current warning state based on distance
     pub rvo_velocity: (f32, f32), // RVO-calculated velocity
     pub avoidance_vectors: Vec<(f32, f32)>, // Individual avoidance vectors from other cars
+    pub emergency_brake_active: bool,
+    pub time_to_collision: f32,
+    pub emergency_brake_threshold: f32, // When to activate emergency brake (e.g., 0.5 seconds)
+    pub priority: u32, // Higher number = higher priority (0 = lowest)
 }
 
 impl Car {
@@ -52,6 +56,10 @@ impl Car {
             warning_state: WarningState::None,
             rvo_velocity: (0.0, 0.0),
             avoidance_vectors: Vec::new(),
+            emergency_brake_active: false,
+            time_to_collision: f32::INFINITY,
+            emergency_brake_threshold: 1.0,  // 1.0 seconds - more reasonable
+            priority: id, // Use car ID as priority (first car = highest priority)
         }
     }
     
@@ -307,7 +315,7 @@ impl Car {
     }
     
     // Simplified RVO calculation that works with basic car data
-    pub fn calculate_rvo_velocity_simple(&mut self, dt: f32, all_cars_data: &[(u32, (f32, f32), f32)]) -> (f32, f32) {
+    pub fn calculate_rvo_velocity_simple(&mut self, dt: f32, all_cars_data: &[(u32, (f32, f32), f32, u32)]) -> (f32, f32) {
         // Clear previous avoidance vectors
         self.avoidance_vectors.clear();
         
@@ -317,11 +325,13 @@ impl Car {
         
         // Only apply RVO avoidance if we're inside the intersection
         if self.is_in_intersection() {
-            // Apply avoidance for each nearby car inside intersection
-            for &(other_id, other_pos, other_speed) in all_cars_data {
-                if other_id != self.id {
-                    let distance = self.distance_to_position(other_pos);
-                    if distance < 150.0 { // Smaller detection radius inside intersection
+        // Apply avoidance for each nearby car inside intersection
+        for &(other_id, other_pos, other_speed, other_priority) in all_cars_data {
+            if other_id != self.id {
+                let distance = self.distance_to_position(other_pos);
+                if distance < 150.0 { // Smaller detection radius inside intersection
+                    // Only avoid if we have lower priority (yield to higher priority cars)
+                    if other_priority > self.priority {
                         let avoidance_vector = self.calculate_avoidance_vector_simple(other_pos, other_speed, dt);
                         self.avoidance_vectors.push(avoidance_vector);
                         
@@ -331,6 +341,7 @@ impl Car {
                     }
                 }
             }
+        }
         }
         // If outside intersection, rvo_velocity remains as preferred_velocity (normal speed)
         
@@ -359,7 +370,85 @@ impl Car {
         self.pos.1 >= intersection_min_y && 
         self.pos.1 <= intersection_max_y
     }
+
+    // Calculate time to collision with nearest car (with priority consideration)
+    pub fn calculate_time_to_collision_with_priority(&self, other_cars: &[(u32, (f32, f32), f32, u32)]) -> f32 {
+        let mut min_time = f32::INFINITY;
+        
+        for &(other_id, other_pos, other_speed, other_priority) in other_cars {
+            if other_id != self.id {
+                let distance = self.distance_to_position(other_pos);
+                if distance < 150.0 { // Reduced detection radius - only for close cars
+                    // Calculate relative velocity (how fast we're approaching)
+                    let my_speed = self.speed_controller.get_speed();
+                    let relative_velocity = my_speed + other_speed; // Both speeds add up when approaching
+                    
+                    if relative_velocity > 0.1 { // We're approaching
+                        let time_to_collision = distance / relative_velocity;
+                        
+                        // Priority system: Only brake if we have lower priority
+                        if other_priority > self.priority {
+                            // Other car has higher priority - we should brake
+                            min_time = min_time.min(time_to_collision);
+                            
+                        // Debug: Print TTC calculation for nearby cars (only for very close)
+                        if distance < 50.0 {
+                            println!("Car {} (priority {}) yields to Car {} (priority {}) - Distance={:.1}, TTC={:.2}s", 
+                                self.id, self.priority, other_id, other_priority, distance, time_to_collision);
+                        }
+                        } else {
+                            // We have higher or equal priority - continue normally
+                            // (No debug output to reduce spam)
+                        }
+                    }
+                }
+            }
+        }
+        
+        min_time
+    } 
     
+    // Check if emergency braking should be activated
+    pub fn check_emergency_braking(&mut self, other_cars: &[(u32, (f32, f32), f32, u32)]) -> bool {
+        self.time_to_collision = self.calculate_time_to_collision_with_priority(other_cars);
+        
+        if self.time_to_collision < self.emergency_brake_threshold {
+            if !self.emergency_brake_active {
+                println!("EMERGENCY BRAKE: Car {} - TTC: {:.2}s", self.id, self.time_to_collision);
+            }
+            self.emergency_brake_active = true;
+            true
+        } else {
+            if self.emergency_brake_active {
+                println!("Emergency brake released: Car {} - TTC: {:.2}s", self.id, self.time_to_collision);
+            }
+            self.emergency_brake_active = false;
+            false
+        }
+    }
+
+
+    pub fn apply_emergency_brake(&mut self, dt: f32) {
+        // Set target speed to very low (emergency brake)
+        self.speed_controller.v_target = 10.0; // Fixed low speed for emergency brake
+        self.speed_controller.update(dt);
+        
+        // Move at the emergency brake speed
+        if let Some(target) = self.path.get_current_target() {
+            let dx = target.x - self.pos.0;
+            let dy = target.y - self.pos.1;
+            let distance = (dx * dx + dy * dy).sqrt();
+            
+            if distance > 5.0 {
+                let move_distance = self.speed_controller.get_speed() * dt;
+                let move_ratio = (move_distance / distance).min(1.0);
+                
+                self.pos.0 += dx * move_ratio;
+                self.pos.1 += dy * move_ratio;
+            }
+        }
+    }
+
     fn calculate_avoidance_vector_simple(&self, other_pos: (f32, f32), other_speed: f32, _dt: f32) -> (f32, f32) {
         // Calculate vector from this car to other car
         let to_other = (other_pos.0 - self.pos.0, other_pos.1 - self.pos.1);

@@ -94,18 +94,22 @@ impl<'a> CarManager<'a> {
         
         // Update cars with RVO collision avoidance
         // Collect all car data to avoid borrow conflicts
-        let all_cars_data: Vec<(u32, (f32, f32), f32)> = self.cars.iter()
+        let all_cars_data: Vec<(u32, (f32, f32), f32, u32)> = self.cars.iter()
             .filter(|car| car.active)
-            .map(|car| (car.id, car.pos, car.speed_controller.get_speed()))
+            .map(|car| (car.id, car.pos, car.speed_controller.get_speed(), car.priority))
             .collect();
         
         for i in 0..self.cars.len() {
             if self.cars[i].active {
-                // Calculate RVO velocity using collected data
-                let rvo_velocity = self.cars[i].calculate_rvo_velocity_simple(dt, &all_cars_data);
-                
-                // Apply RVO velocity with directional changes
-                self.cars[i].apply_rvo_velocity(rvo_velocity, dt);
+                // Check for emergency braking first
+                if self.cars[i].check_emergency_braking(&all_cars_data) {
+                    // Emergency brake takes priority
+                    self.cars[i].apply_emergency_brake(dt);
+                } else {
+                    // Use normal RVO velocity
+                    let rvo_velocity = self.cars[i].calculate_rvo_velocity_simple(dt, &all_cars_data);
+                    self.cars[i].apply_rvo_velocity(rvo_velocity, dt);
+                }
             }
         }
         

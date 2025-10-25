@@ -188,7 +188,9 @@ impl<'a> CarManager<'a> {
                 
                 // Draw radar hitbox (1.5x width, 2x height) - semi-transparent
                 let radar_hitbox = car.get_radar_hitbox();
-                let radar_color = if car.warning_state == WarningState::Red {
+                let radar_color = if car.emergency_brake_active {
+                    Color::RGBA(255, 0, 255, 150)  // Magenta for emergency brake
+                } else if car.warning_state == WarningState::Red {
                     Color::RGBA(255, 0, 0, 100)  // Red warning
                 } else if car.warning_state == WarningState::Green {
                     Color::RGBA(0, 255, 0, 100)  // Green warning
