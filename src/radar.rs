@@ -186,7 +186,7 @@ impl RadarSystem {
         let rotation1 = self.calculate_rotation(car1.velocity);
         let rotation2 = self.calculate_rotation(car2.velocity);
         
-        // Create radar hitboxes for both cars (1.5x width, 2x height)
+        // Create radar hitboxes for both cars
         let hitbox1 = Hitbox {
             center: car1.position,
             width: CAR_WIDTH * 1.5,  // 1.5x width
@@ -210,7 +210,7 @@ impl RadarSystem {
     }
     
     fn calculate_rotation(&self, velocity: (f32, f32)) -> f32 {
-        // Calculate rotation angle from velocity vector (match car rendering logic exactly)
+        // Calculate rotation angle from velocity vector
         let distance = (velocity.0 * velocity.0 + velocity.1 * velocity.1).sqrt();
         
         if distance > 0.0 {
@@ -219,16 +219,16 @@ impl RadarSystem {
             // Match the exact car rendering logic, but in radians
             if direction.0 > 0.0 && direction.1.abs() < 0.5 {
                 // Moving right (East) - car faces right
-                std::f32::consts::PI / 2.0  // 90 degrees
+                std::f32::consts::PI / 2.0
             } else if direction.0 < 0.0 && direction.1.abs() < 0.5 {
                 // Moving left (West) - car faces left
-                3.0 * std::f32::consts::PI / 2.0  // 270 degrees
+                3.0 * std::f32::consts::PI / 2.0
             } else if direction.1 > 0.0 && direction.0.abs() < 0.5 {
                 // Moving down (South) - car faces down
-                0.0  // 0 degrees
+                0.0
             } else if direction.1 < 0.0 && direction.0.abs() < 0.5 {
                 // Moving up (North) - car faces up
-                std::f32::consts::PI  // 180 degrees
+                std::f32::consts::PI
             } else {
                 // Diagonal movement - use calculated angle
                 velocity.1.atan2(velocity.0)

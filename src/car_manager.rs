@@ -21,6 +21,12 @@ pub struct CarManager<'a> {
     pub radar_system: RadarSystem,
     pub conflict_detector: ConflictDetector,
     pub show_hitboxes: bool,
+    pub show_dwa_debug: bool,
+    // Speed statistics
+    pub min_speed: f32,
+    pub max_speed: f32,
+    pub total_speed_sum: f32,
+    pub speed_sample_count: u32,
 }
 
 impl<'a> CarManager<'a> {
@@ -38,6 +44,12 @@ impl<'a> CarManager<'a> {
             radar_system: RadarSystem::new(),
             conflict_detector: ConflictDetector::new(1.0),
             show_hitboxes: false,
+            show_dwa_debug: false,
+            // Initialize speed statistics
+            min_speed: f32::INFINITY,
+            max_speed: 0.0,
+            total_speed_sum: 0.0,
+            speed_sample_count: 0,
         }
     }
     
@@ -85,7 +97,7 @@ impl<'a> CarManager<'a> {
         // Detect cars in intersection
         self.radar_system.detect_cars(&self.cars);
         
-        // Detect conflicts and set yielding status (keep for now, we'll phase this out)
+        // Detect conflicts and set yielding status
         let conflicts = self.radar_system.detect_conflicts(self.conflict_detector.prediction_time);
         if !conflicts.is_empty() {
             println!("Detected {} conflicts", conflicts.len());
@@ -101,20 +113,31 @@ impl<'a> CarManager<'a> {
         
         for i in 0..self.cars.len() {
             if self.cars[i].active {
-                // Check for emergency braking first
+                // Multi-layer collision avoidance system
                 if self.cars[i].check_emergency_braking(&all_cars_data) {
-                    // Emergency brake takes priority
+                    // Layer 1: Emergency brake takes highest priority
                     self.cars[i].apply_emergency_brake(dt);
                 } else {
-                    // Use normal RVO velocity
+                    // Layer 2: Calculate RVO velocity for smooth avoidance
                     let rvo_velocity = self.cars[i].calculate_rvo_velocity_simple(dt, &all_cars_data);
                     self.cars[i].apply_rvo_velocity(rvo_velocity, dt);
+                    
+                    // Layer 3: Apply DWA for optimal speed selection
+                    if let Some(best_speed) = self.cars[i].find_best_speed(dt, &all_cars_data) {
+                        // Only apply DWA if we're in intersection
+                        if self.cars[i].is_in_intersection() {
+                            self.cars[i].apply_dwa_speed(&best_speed, dt);
+                        }
+                    }
                 }
             }
         }
         
         // Check for collisions after all cars have moved
         self.check_all_collisions();
+        
+        // Update speed statistics
+        self.update_speed_stats();
     }
 
     pub fn check_all_collisions(&mut self) {
@@ -267,6 +290,33 @@ impl<'a> CarManager<'a> {
     
     pub fn toggle_hitboxes(&mut self) {
         self.show_hitboxes = !self.show_hitboxes;
+    }
+    
+    pub fn toggle_dwa_debug(&mut self) {
+        self.show_dwa_debug = !self.show_dwa_debug;
+    }
+    
+    // Update speed statistics
+    fn update_speed_stats(&mut self) {
+        for car in &self.cars {
+            if car.active {
+                let speed = car.speed_controller.get_speed();
+                self.min_speed = self.min_speed.min(speed);
+                self.max_speed = self.max_speed.max(speed);
+                self.total_speed_sum += speed;
+                self.speed_sample_count += 1;
+            }
+        }
+    }
+    
+    // Get current speed statistics
+    pub fn get_speed_stats(&self) -> (f32, f32, f32) {
+        let avg_speed = if self.speed_sample_count > 0 {
+            self.total_speed_sum / self.speed_sample_count as f32
+        } else {
+            0.0
+        };
+        (self.min_speed, self.max_speed, avg_speed)
     }
 }
 

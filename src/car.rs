@@ -3,7 +3,7 @@
 use crate::collision::Hitbox;
 use crate::path::Path;
 use crate::speed_controller::SpeedController;
-use crate::types::{CollisionStatus, WarningState, NEAR_MISS_RADIUS};
+use crate::types::{CollisionStatus, WarningState, NEAR_MISS_RADIUS, DynamicWindow, SpeedCandidate};
 
 #[derive(Debug)]
 pub struct Car {
@@ -29,8 +29,10 @@ pub struct Car {
     pub avoidance_vectors: Vec<(f32, f32)>, // Individual avoidance vectors from other cars
     pub emergency_brake_active: bool,
     pub time_to_collision: f32,
-    pub emergency_brake_threshold: f32, // When to activate emergency brake (e.g., 0.5 seconds)
-    pub priority: u32, // Higher number = higher priority (0 = lowest)
+    pub emergency_brake_threshold: f32,
+    pub priority: u32,
+    pub dynamic_window: DynamicWindow,
+    pub best_speed_candidate: Option<SpeedCandidate>, // Best speed found by DWA
 }
 
 impl Car {
@@ -58,8 +60,10 @@ impl Car {
             avoidance_vectors: Vec::new(),
             emergency_brake_active: false,
             time_to_collision: f32::INFINITY,
-            emergency_brake_threshold: 1.0,  // 1.0 seconds - more reasonable
-            priority: id, // Use car ID as priority (first car = highest priority)
+            emergency_brake_threshold: 1.0,
+            priority: id,
+            dynamic_window: DynamicWindow::new(),
+            best_speed_candidate: None,
         }
     }
     
@@ -94,8 +98,8 @@ impl Car {
             // Time-to-target controller
             let ds = (self.s_target - self.s_now).max(0.001); // Remaining distance
             let current_speed = self.speed_controller.get_speed();
-            let t_pred = ds / current_speed.max(0.001); // Predicted arrival time
-            let e = t_pred - self.t_target; // Timing error (positive = late, negative = early)
+            let t_pred = ds / current_speed.max(0.001);
+            let e = t_pred - self.t_target;
 
             let v_adjustment = -self.kp * e;
             let new_v_target = self.speed_controller.v_target + v_adjustment;
@@ -146,7 +150,7 @@ impl Car {
                 self.pos.1 += dy * move_ratio;
             }
             
-            // Time-to-target controller (keep this for path timing)
+            // Time-to-target controller
             let ds = (self.s_target - self.s_now).max(0.001);
             let current_speed = self.speed_controller.get_speed();
             let t_pred = ds / current_speed.max(0.001);
@@ -185,16 +189,16 @@ impl Car {
                 // Match the exact car rendering logic, but in radians
                 if direction.0 > 0.0 && direction.1.abs() < 0.5 {
                     // Moving right (East) - car faces right
-                    std::f32::consts::PI / 2.0  // 90 degrees
+                    std::f32::consts::PI / 2.0
                 } else if direction.0 < 0.0 && direction.1.abs() < 0.5 {
                     // Moving left (West) - car faces left
-                    3.0 * std::f32::consts::PI / 2.0  // 270 degrees
+                    3.0 * std::f32::consts::PI / 2.0
                 } else if direction.1 > 0.0 && direction.0.abs() < 0.5 {
                     // Moving down (South) - car faces down
-                    0.0  // 0 degrees
+                    0.0
                 } else if direction.1 < 0.0 && direction.0.abs() < 0.5 {
                     // Moving up (North) - car faces up
-                    std::f32::consts::PI  // 180 degrees
+                    std::f32::consts::PI
                 } else {
                     // Diagonal movement - use calculated angle
                     dy.atan2(dx)
@@ -212,7 +216,7 @@ impl Car {
         // Clear previous avoidance vectors
         self.avoidance_vectors.clear();
         
-        // Start with preferred velocity (where we want to go)
+        // Start with preferred velocity
         let preferred_velocity = self.calculate_preferred_velocity();
         let mut rvo_velocity = preferred_velocity;
         
@@ -222,7 +226,7 @@ impl Car {
                 let avoidance_vector = self.calculate_avoidance_vector(other_car, dt);
                 self.avoidance_vectors.push(avoidance_vector);
                 
-                // Apply 50% of the avoidance (reciprocal responsibility)
+                // Apply 50% of the avoidance
                 rvo_velocity.0 += avoidance_vector.0 * 0.5;
                 rvo_velocity.1 += avoidance_vector.1 * 0.5;
             }
@@ -260,7 +264,7 @@ impl Car {
             return (0.0, 0.0); // Avoid division by zero
         }
         
-        // Calculate relative velocity (how fast we're approaching each other)
+        // Calculate relative velocity
         let relative_velocity = (
             self.speed_controller.get_speed() - other_car.speed_controller.get_speed(),
             0.0 // Simplified - we'll improve this later
@@ -273,14 +277,14 @@ impl Car {
             f32::INFINITY
         };
         
-        // Calculate avoidance strength (stronger when closer or approaching faster)
+        // Calculate avoidance strength
         let avoidance_strength = if time_to_collision < 2.0 {
             (100.0 / distance).min(50.0) // Strong avoidance when close
         } else {
             (50.0 / distance).min(20.0) // Gentle avoidance when far
         };
         
-        // Choose perpendicular direction (left or right)
+        // Choose perpendicular direction
         let normalized = (to_other.0 / distance, to_other.1 / distance);
         let perpendicular = if self.should_avoid_left(other_car) {
             (-normalized.1, normalized.0)  // Left
@@ -319,7 +323,7 @@ impl Car {
         // Clear previous avoidance vectors
         self.avoidance_vectors.clear();
         
-        // Start with preferred velocity (where we want to go)
+        // Start with preferred velocity
         let preferred_velocity = self.calculate_preferred_velocity();
         let mut rvo_velocity = preferred_velocity;
         
@@ -335,7 +339,7 @@ impl Car {
                         let avoidance_vector = self.calculate_avoidance_vector_simple(other_pos, other_speed, dt);
                         self.avoidance_vectors.push(avoidance_vector);
                         
-                        // Apply 50% of the avoidance (reciprocal responsibility)
+                        // Apply 50% of the avoidance
                         rvo_velocity.0 += avoidance_vector.0 * 0.5;
                         rvo_velocity.1 += avoidance_vector.1 * 0.5;
                     }
@@ -343,7 +347,7 @@ impl Car {
             }
         }
         }
-        // If outside intersection, rvo_velocity remains as preferred_velocity (normal speed)
+        // If outside intersection, rvo_velocity remains as preferred_velocity
         
         // Store the calculated RVO velocity
         self.rvo_velocity = rvo_velocity;
@@ -358,8 +362,7 @@ impl Car {
     
     // Check if car is inside the intersection area
     pub fn is_in_intersection(&self) -> bool {
-        // Define intersection boundaries based on the red dots
-        // The intersection is roughly between coordinates (300, 300) and (700, 700)
+        // Define intersection boundaries
         let intersection_min_x = 300.0;
         let intersection_max_x = 700.0;
         let intersection_min_y = 300.0;
@@ -378,12 +381,12 @@ impl Car {
         for &(other_id, other_pos, other_speed, other_priority) in other_cars {
             if other_id != self.id {
                 let distance = self.distance_to_position(other_pos);
-                if distance < 150.0 { // Reduced detection radius - only for close cars
-                    // Calculate relative velocity (how fast we're approaching)
+                if distance < 150.0 {
+                    // Calculate relative velocity
                     let my_speed = self.speed_controller.get_speed();
-                    let relative_velocity = my_speed + other_speed; // Both speeds add up when approaching
+                    let relative_velocity = my_speed + other_speed;
                     
-                    if relative_velocity > 0.1 { // We're approaching
+                    if relative_velocity > 0.1 {
                         let time_to_collision = distance / relative_velocity;
                         
                         // Priority system: Only brake if we have lower priority
@@ -391,7 +394,7 @@ impl Car {
                             // Other car has higher priority - we should brake
                             min_time = min_time.min(time_to_collision);
                             
-                        // Debug: Print TTC calculation for nearby cars (only for very close)
+                        // Debug: Print TTC calculation for nearby cars
                         if distance < 50.0 {
                             println!("Car {} (priority {}) yields to Car {} (priority {}) - Distance={:.1}, TTC={:.2}s", 
                                 self.id, self.priority, other_id, other_priority, distance, time_to_collision);
@@ -429,8 +432,8 @@ impl Car {
 
 
     pub fn apply_emergency_brake(&mut self, dt: f32) {
-        // Set target speed to very low (emergency brake)
-        self.speed_controller.v_target = 10.0; // Fixed low speed for emergency brake
+        // Set target speed to very low
+        self.speed_controller.v_target = 10.0;
         self.speed_controller.update(dt);
         
         // Move at the emergency brake speed
@@ -458,7 +461,7 @@ impl Car {
             return (0.0, 0.0); // Avoid division by zero
         }
         
-        // Calculate relative velocity (how fast we're approaching each other)
+        // Calculate relative velocity
         let relative_velocity = self.speed_controller.get_speed() - other_speed;
         
         // Calculate time to collision
@@ -468,7 +471,7 @@ impl Car {
             f32::INFINITY
         };
         
-        // Calculate avoidance strength (stronger when closer or approaching faster)
+        // Calculate avoidance strength
         let avoidance_strength = if time_to_collision < 1.0 {
             (200.0 / distance).min(100.0) // Very strong avoidance when very close
         } else if time_to_collision < 2.0 {
@@ -477,7 +480,7 @@ impl Car {
             (80.0 / distance).min(40.0) // Gentle avoidance when far
         };
         
-        // Choose perpendicular direction (left or right)
+        // Choose perpendicular direction
         let normalized = (to_other.0 / distance, to_other.1 / distance);
         let perpendicular = if self.should_avoid_left_simple(to_other) {
             (-normalized.1, normalized.0)  // Left
@@ -524,7 +527,7 @@ impl Car {
                     // Inside intersection - apply RVO avoidance
                     let rvo_speed = (rvo_velocity.0 * rvo_velocity.0 + rvo_velocity.1 * rvo_velocity.1).sqrt();
                     
-                    // Apply RVO speed (this will be slower due to avoidance)
+                    // Apply RVO speed
                     self.speed_controller.v_target = rvo_speed.max(self.speed_controller.v_min).min(self.speed_controller.v_max);
                     self.speed_controller.update(dt);
                     
@@ -537,8 +540,8 @@ impl Car {
                         let dot_product = rvo_direction.0 * original_direction.0 + rvo_direction.1 * original_direction.1;
                         let angle_diff = dot_product.acos();
                         
-                        // If RVO suggests significantly different direction (>20 degrees)
-                        if angle_diff > 0.35 { // ~20 degrees in radians
+                        // If RVO suggests significantly different direction
+                        if angle_diff > 0.35 {
                             // Move in RVO direction
                             let move_distance = self.speed_controller.get_speed() * dt;
                             self.pos.0 += rvo_direction.0 * move_distance;
@@ -560,7 +563,7 @@ impl Car {
                     }
                 } else {
                     // Outside intersection - drive at normal speed
-                    self.speed_controller.v_target = self.speed_controller.v_max; // Full speed
+                    self.speed_controller.v_target = self.speed_controller.v_max;
                     self.speed_controller.update(dt);
                     
                     let move_distance = self.speed_controller.get_speed() * dt;
@@ -570,7 +573,7 @@ impl Car {
                 }
             }
             
-            // Time-to-target controller (keep this for path timing)
+            // Time-to-target controller
             let ds = (self.s_target - self.s_now).max(0.001);
             let current_speed = self.speed_controller.get_speed();
             let t_pred = ds / current_speed.max(0.001);
@@ -599,7 +602,6 @@ impl Car {
         }
 
         // Check if both cars are within the intersection area
-        // Intersection box: (325, 360) to (675, 700)
         let intersection_x_min = 325.0;
         let intersection_x_max = 675.0;
         let intersection_y_min = 360.0;
@@ -627,6 +629,152 @@ impl Car {
             CollisionStatus::NearMiss
         } else {
             CollisionStatus::None
+        }
+    }
+
+    // ===== SIMPLIFIED DYNAMIC WINDOW APPROACH (DWA) METHODS =====
+    
+    /// Find the best speed using simplified DWA
+    pub fn find_best_speed(&mut self, dt: f32, other_cars: &[(u32, (f32, f32), f32, u32)]) -> Option<SpeedCandidate> {
+        let current_speed = self.speed_controller.get_speed();
+        
+        // Calculate speed window based on current state and acceleration limits
+        let (v_min, v_max) = self.dynamic_window.calculate_speed_window(current_speed, dt, &self.speed_controller);
+        
+        // Sample speeds within the window
+        let candidates = self.sample_speeds(v_min, v_max, other_cars);
+        
+        if candidates.is_empty() {
+            return None;
+        }
+        
+        // Find the best candidate
+        let best_candidate = candidates.into_iter()
+            .max_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal));
+        
+        self.best_speed_candidate = best_candidate.clone();
+        best_candidate
+    }
+    
+    /// Sample different speeds within the dynamic window
+    fn sample_speeds(&self, v_min: f32, v_max: f32, other_cars: &[(u32, (f32, f32), f32, u32)]) -> Vec<SpeedCandidate> {
+        let mut candidates = Vec::new();
+        
+        // Sample 5 speeds within the window
+        let samples = 5;
+        for i in 0..samples {
+            let speed = v_min + (v_max - v_min) * (i as f32 / (samples - 1) as f32);
+            
+            // Skip if speed is too low
+            if speed < 10.0 {
+                continue;
+            }
+            
+            let candidate = self.evaluate_speed(speed, other_cars);
+            candidates.push(candidate);
+        }
+        
+        candidates
+    }
+    
+    /// Evaluate a speed candidate based on multiple criteria
+    fn evaluate_speed(&self, speed: f32, other_cars: &[(u32, (f32, f32), f32, u32)]) -> SpeedCandidate {
+        let path_score = self.calculate_path_score(speed);
+        let obstacle_score = self.calculate_obstacle_score(speed, other_cars);
+        let speed_preference = self.calculate_speed_preference(speed);
+        
+        // Weighted combination of scores
+        let total_score = 0.4 * path_score + 0.4 * obstacle_score + 0.2 * speed_preference;
+        
+        SpeedCandidate {
+            speed,
+            score: total_score,
+            path_score,
+            obstacle_score,
+            speed_preference,
+        }
+    }
+    
+    /// Calculate how well this speed follows the desired path
+    fn calculate_path_score(&self, speed: f32) -> f32 {
+        if let Some(target) = self.path.get_current_target() {
+            let dx = target.x - self.pos.0;
+            let dy = target.y - self.pos.1;
+            let distance = (dx * dx + dy * dy).sqrt();
+            
+            if distance < 5.0 {
+                return 1.0; // Very close to target
+            }
+            
+            // Higher speed is better for path following
+            if speed > 50.0 && speed < 180.0 {
+                1.0 // Good speed range
+            } else if speed > 20.0 && speed < 200.0 {
+                0.7 // Acceptable speed range
+            } else {
+                0.3 // Too slow or too fast
+            }
+        } else {
+            0.0 // No target available
+        }
+    }
+    
+    /// Calculate how safe this speed is from obstacles
+    fn calculate_obstacle_score(&self, speed: f32, other_cars: &[(u32, (f32, f32), f32, u32)]) -> f32 {
+        let mut min_distance = f32::INFINITY;
+        
+        for &(other_id, other_pos, _, _) in other_cars {
+            if other_id != self.id {
+                let distance = self.distance_to_position(other_pos);
+                min_distance = min_distance.min(distance);
+            }
+        }
+        
+        // Score based on minimum distance to obstacles and speed
+        if min_distance > 100.0 {
+            // Safe distance - speed doesn't matter much
+            if speed > 50.0 { 1.0 } else { 0.8 }
+        } else if min_distance > 50.0 {
+            // Moderate distance - prefer moderate speed
+            if speed > 80.0 && speed < 150.0 { 0.8 } else { 0.5 }
+        } else if min_distance > 25.0 {
+            // Close distance - prefer slower speed
+            if speed < 100.0 { 0.6 } else { 0.2 }
+        } else {
+            // Very close - prefer very slow speed
+            if speed < 60.0 { 0.4 } else { 0.0 }
+        }
+    }
+    
+    /// Calculate how close this speed is to the desired speed
+    fn calculate_speed_preference(&self, speed: f32) -> f32 {
+        let desired_speed = self.speed_controller.v_target;
+        let speed_error = (speed - desired_speed).abs();
+        let max_error = self.speed_controller.v_max - self.speed_controller.v_min;
+        
+        // Score is higher for smaller speed error
+        1.0 - (speed_error / max_error).min(1.0)
+    }
+    
+    /// Apply the best speed found by DWA
+    pub fn apply_dwa_speed(&mut self, candidate: &SpeedCandidate, dt: f32) {
+        // Update speed controller with the chosen speed
+        self.speed_controller.v_target = candidate.speed;
+        self.speed_controller.update(dt);
+        
+        // Apply the speed to position
+        if let Some(target) = self.path.get_current_target() {
+            let dx = target.x - self.pos.0;
+            let dy = target.y - self.pos.1;
+            let distance = (dx * dx + dy * dy).sqrt();
+            
+            if distance > 5.0 {
+                let move_distance = self.speed_controller.get_speed() * dt;
+                let move_ratio = (move_distance / distance).min(1.0);
+                
+                self.pos.0 += dx * move_ratio;
+                self.pos.1 += dy * move_ratio;
+            }
         }
     }
 }

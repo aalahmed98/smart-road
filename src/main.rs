@@ -59,6 +59,7 @@ fn main() -> Result<(), String> {
                         Keycode::R => car_manager.spawn_car_random(),
                         Keycode::G => show_grid = !show_grid,
                         Keycode::H => car_manager.toggle_hitboxes(),
+                        Keycode::D => car_manager.toggle_dwa_debug(),
                         _ => {}
                     }
                 }

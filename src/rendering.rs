@@ -80,8 +80,11 @@ impl<'a> CarManager<'a> {
         // Set text color
         canvas.set_draw_color(Color::RGBA(255, 255, 255, 255));
         
+        // Get speed statistics
+        let (min_speed, max_speed, avg_speed) = self.get_speed_stats();
+        
         // Draw background rectangle for stats
-        let stats_rect = Rect::new(10, 10, 300, 120);
+        let stats_rect = Rect::new(10, 10, 300, 160);
         canvas.set_draw_color(Color::RGBA(0, 0, 0, 150));
         canvas.fill_rect(stats_rect)?;
         
@@ -89,12 +92,16 @@ impl<'a> CarManager<'a> {
         canvas.set_draw_color(Color::RGBA(255, 255, 255, 255));
         canvas.draw_rect(stats_rect)?;
         
-        // Draw stats text (simple pixel-based text for now)
+        // Draw stats text
         self.draw_text(canvas, 20, 25, &format!("Collisions: {}", collisions))?;
         self.draw_text(canvas, 20, 45, &format!("Near Misses: {}", near_misses))?;
         self.draw_text(canvas, 20, 65, &format!("Active Cars: {}", active_cars))?;
         self.draw_text(canvas, 20, 85, &format!("Total Spawned: {}", total_spawned))?;
-        self.draw_text(canvas, 20, 105, "Press H to toggle")?;
+        
+        // Draw speed statistics
+        self.draw_text(canvas, 20, 105, &format!("Min Speed: {:.1} px/s", min_speed))?;
+        self.draw_text(canvas, 20, 125, &format!("Max Speed: {:.1} px/s", max_speed))?;
+        self.draw_text(canvas, 20, 145, &format!("Avg Speed: {:.1} px/s", avg_speed))?;
         
         Ok(())
     }
@@ -175,7 +182,7 @@ impl<'a> CarManager<'a> {
     fn draw_hitboxes(&self, canvas: &mut Canvas<Window>) -> Result<(), String> {
         for car in &self.cars {
             if car.active {
-                // Draw collision hitbox (car size) - solid color
+                // Draw collision hitbox
                 let collision_hitbox = car.get_collision_hitbox();
                 let collision_color = if car.is_colliding {
                     Color::RGBA(255, 0, 0, 255)  // Red for collision
@@ -186,7 +193,7 @@ impl<'a> CarManager<'a> {
                 };
                 self.draw_rotated_rectangle(canvas, &collision_hitbox, collision_color)?;
                 
-                // Draw radar hitbox (1.5x width, 2x height) - semi-transparent
+                // Draw radar hitbox
                 let radar_hitbox = car.get_radar_hitbox();
                 let radar_color = if car.emergency_brake_active {
                     Color::RGBA(255, 0, 255, 150)  // Magenta for emergency brake
@@ -202,6 +209,32 @@ impl<'a> CarManager<'a> {
                     Color::RGBA(0, 0, 255, 80)  // Blue for normal radar
                 };
                 self.draw_rotated_rectangle(canvas, &radar_hitbox, radar_color)?;
+                
+                // Draw DWA speed candidate
+                if self.show_dwa_debug {
+                    if let Some(ref candidate) = car.best_speed_candidate {
+                        // Draw speed indicator
+                        let speed_scale = 0.02;
+                        let radius = (candidate.speed * speed_scale).max(2.0).min(8.0);
+                        
+                        // Color based on score
+                        let score_color = if candidate.score > 0.8 {
+                            Color::RGBA(0, 255, 0, 200)
+                        } else if candidate.score > 0.5 {
+                            Color::RGBA(255, 255, 0, 200)
+                        } else {
+                            Color::RGBA(255, 0, 0, 200)
+                        };
+                        
+                        // Draw speed indicator circle
+                        canvas.set_draw_color(score_color);
+                        self.draw_filled_circle(canvas, 
+                            car.pos.0 as i32, 
+                            car.pos.1 as i32, 
+                            radius as i32
+                        )?;
+                    }
+                }
             }
         }
         Ok(())
@@ -255,6 +288,20 @@ impl<'a> CarManager<'a> {
             }
         }
         
+        Ok(())
+    }
+    
+    // Draw a filled circle using a simple approximation
+    fn draw_filled_circle(&self, canvas: &mut Canvas<Window>, center_x: i32, center_y: i32, radius: i32) -> Result<(), String> {
+        for x in (center_x - radius)..=(center_x + radius) {
+            for y in (center_y - radius)..=(center_y + radius) {
+                let dx = x - center_x;
+                let dy = y - center_y;
+                if dx * dx + dy * dy <= radius * radius {
+                    canvas.draw_point(sdl2::rect::Point::new(x, y))?;
+                }
+            }
+        }
         Ok(())
     }
 }

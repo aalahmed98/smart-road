@@ -15,8 +15,8 @@ pub struct SpeedController {
 impl SpeedController {
     pub fn new(initial_speed: f32) -> Self {
         Self {
-            v_min: 60.0,
-            v_max: 220.0,
+            v_min: 0.0,
+            v_max: 200.0,
             a_accel: 500.0,
             a_brake: -800.0,
             v_target: initial_speed,
@@ -51,14 +51,13 @@ impl SpeedController {
         match warning_state {
             WarningState::Red => {
                 // Red warning: slowest speed or stop
-                self.v_target = self.v_min; // Use minimum speed (60.0)
+                self.v_target = self.v_min;
             }
             WarningState::Green => {
                 // Green warning: slow speed
-                self.v_target = 80.0; // Slow speed
+                self.v_target = 80.0;
             }
             WarningState::None => {
-                // No warning: use normal speed (will be set by time-to-target controller)
             }
         }
         self.update(dt);

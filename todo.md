@@ -42,25 +42,39 @@
   - ✅ Visual feedback with yellow radar hitboxes in intersection mode
   - ✅ Clean speed management (full speed outside, RVO-controlled inside)
 
-## **Phase G** 🔄 **(IN PROGRESS)**
+## **Phase G** ✅ **(COMPLETED)**
 - **Time-to-Collision (TTC) - Emergency Braking**
 - **Purpose**: Handle high-speed scenarios and emergency situations
 - **Expected Outcome**: Cars brake safely when collision is imminent
 - **Implementation**:
-  - Add `check_emergency_braking()` method
-  - Calculate time until collision with other cars
-  - Apply emergency brake when TTC < threshold (e.g., 0.5 seconds)
-  - Override normal speed control in emergency situations
+  - ✅ Add `check_emergency_braking()` method
+  - ✅ Calculate time until collision with other cars
+  - ✅ Apply emergency brake when TTC < threshold (1.0 seconds)
+  - ✅ Override normal speed control in emergency situations
+  - ✅ Add priority-based collision avoidance (higher ID = higher priority)
+  - ✅ Add `calculate_time_to_collision_with_priority()` method
+  - ✅ Add `apply_emergency_brake()` method with fixed low speed (10.0)
+  - ✅ Add emergency brake state tracking (`emergency_brake_active`)
+  - ✅ Add visual feedback with magenta radar hitboxes for emergency brake
+  - ✅ Add debug output for collision time calculations
+  - ✅ Integrate emergency brake checking into car manager update loop
 
-## **Phase H** 📋 **(PENDING)**
-- **Dynamic Window Approach (DWA) - Velocity Selection**
-- **Purpose**: Find optimal velocity that balances path following and collision avoidance
-- **Expected Outcome**: Cars choose best possible speed/direction given constraints
+## **Phase H** ✅ **(COMPLETED)**
+- **Simplified Dynamic Window Approach (DWA) - Speed Selection**
+- **Purpose**: Find optimal speed that balances path following and collision avoidance
+- **Expected Outcome**: Cars choose best possible speed given constraints (works with 4 speed states)
 - **Implementation**:
-  - Add `DynamicWindow` struct with speed/angular velocity limits
-  - Implement `find_best_velocity()` with velocity sampling
-  - Add velocity evaluation scoring system
-  - Integrate with existing speed controller
+  - ✅ Add simplified `DynamicWindow` struct with speed limits only
+  - ✅ Implement `find_best_speed()` with speed sampling (5 samples)
+  - ✅ Add speed evaluation scoring system
+  - ✅ Integrate with existing speed controller
+  - ✅ Add `SpeedCandidate` struct for speed evaluation
+  - ✅ Implement multi-criteria scoring (path, obstacle, speed preference)
+  - ✅ Add speed sampling optimized for 4 speed states (Stop/Slow/Cruise/Fast)
+  - ✅ Integrate DWA as Layer 3 in multi-layer collision avoidance
+  - ✅ Add visual debugging with color-coded speed indicators (circles)
+  - ✅ Apply DWA only in intersection areas for performance
+  - ✅ Remove unnecessary angular velocity and complex velocity sampling
 
 ## **Phase I** 📋 **(PENDING)**
 - **Hybrid Integration - Multi-Layer System**
@@ -109,4 +123,4 @@
 
 ---
 
-### **Progress: 6/12 Phases Complete** 🎯
+### **Progress: 8/12 Phases Complete** 🎯
