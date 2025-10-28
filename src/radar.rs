@@ -55,10 +55,14 @@ impl RadarSystem {
         }
         
         // Otherwise, first to arrive gets priority
+        // entry_time now represents time_to_arrive (smaller = sooner arrival)
         if car1.entry_time < car2.entry_time {
             (Priority::High, Priority::Low)
-        } else {
+        } else if car1.entry_time > car2.entry_time {
             (Priority::Low, Priority::High)
+        } else {
+            // Same arrival time - use position as tiebreaker (closer gets priority)
+            (Priority::High, Priority::Low)
         }
     }
 

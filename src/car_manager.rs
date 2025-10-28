@@ -1,4 +1,4 @@
-// Car manager handles spawning, updating, and collision detection
+git // Car manager handles spawning, updating, and collision detection
 
 use std::collections::HashMap;
 use crate::car::Car;
@@ -282,12 +282,16 @@ impl<'a> CarManager<'a> {
                 self.cars.iter().find(|c| c.id == car2_id)
             ) {
                 // Create detected cars for priority calculation
+                // Calculate dynamic arrival time based on current speed and distance
+                let arrival_time1 = self.calculate_arrival_time(car1);
+                let arrival_time2 = self.calculate_arrival_time(car2);
+                
                 let detected_car1 = DetectedCar {
                     car_id: car1.id,
                     position: car1.pos,
                     velocity: self.radar_system.calculate_velocity(car1),
                     direction: self.radar_system.get_car_direction(car1),
-                    entry_time: car1.intersection_entry_time,
+                    entry_time: arrival_time1,
                     path_type: self.radar_system.determine_path_type(car1),
                 };
                 
@@ -296,7 +300,7 @@ impl<'a> CarManager<'a> {
                     position: car2.pos,
                     velocity: self.radar_system.calculate_velocity(car2),
                     direction: self.radar_system.get_car_direction(car2),
-                    entry_time: car2.intersection_entry_time,
+                    entry_time: arrival_time2,
                     path_type: self.radar_system.determine_path_type(car2),
                 };
                 
@@ -481,17 +485,11 @@ impl<'a> CarManager<'a> {
         // Adjust speed to maintain safe distance - more aggressive braking to prevent stacking
         let car = &mut self.cars[car_index];
         if min_distance_ahead < safe_distance {
-            // Too close to car ahead - slow down or stop
-            if min_distance_ahead < 5.0 {
-                // Very close - stop completely immediately
+            // Too close to car ahead - aggressive stopping
+            if min_distance_ahead < 20.0 {
+                // Inside the 20px safe distance - STOP IMMEDIATELY
                 car.speed_controller.v_target = 0.0;
-            } else if min_distance_ahead < 10.0 {
-                // Close - reduce speed to almost zero very quickly
-                car.speed_controller.v_target = 5.0;
-            } else {
-                // Getting close - slow down significantly
-                let speed_reduction = (1.0 - (min_distance_ahead / safe_distance)) * 120.0;
-                car.speed_controller.v_target = (car.speed_controller.v_target - speed_reduction).max(5.0);
+                println!("Car {} stopped: too close to car ahead (distance: {:.1}px)", car.id, min_distance_ahead);
             }
         } else if min_distance_behind < safe_distance {
             // Too close to car behind - don't speed up if we're waiting for intersection capacity
@@ -503,37 +501,60 @@ impl<'a> CarManager<'a> {
         }
     }
     
-    // Calculate separation between two cars (positive = ahead, negative = behind)
+    // Calculate separation between two cars (returns actual distance)
     fn calculate_car_separation(&self, car1: &Car, car2: &Car) -> f32 {
-        // Get direction of car1
-        if let Some(target) = car1.path.get_current_target() {
-            let dx = target.x - car1.pos.0;
-            let dy = target.y - car1.pos.1;
-            let distance = (dx * dx + dy * dy).sqrt();
+        // Simple Euclidean distance calculation
+        let dx = car2.pos.0 - car1.pos.0;
+        let dy = car2.pos.1 - car1.pos.1;
+        let distance = (dx * dx + dy * dy).sqrt();
+        
+        // Determine if car2 is ahead or behind car1 based on their movement direction
+        if let Some(target1) = car1.path.get_current_target() {
+            let dx1 = target1.x - car1.pos.0;
+            let dy1 = target1.y - car1.pos.1;
+            let dist1 = (dx1 * dx1 + dy1 * dy1).sqrt();
             
-            if distance > 0.0 {
-                let direction = (dx / distance, dy / distance);
+            if dist1 > 0.0 {
+                let direction1 = (dx1 / dist1, dy1 / dist1);
+                let to_car2 = (dx / distance, dy / distance);
+                let dot_product = direction1.0 * to_car2.0 + direction1.1 * to_car2.1;
                 
-                // Vector from car1 to car2
-                let to_car2 = (car2.pos.0 - car1.pos.0, car2.pos.1 - car1.pos.1);
-                let dist = (to_car2.0 * to_car2.0 + to_car2.1 * to_car2.1).sqrt();
-                
-                if dist > 0.0 {
-                    let vec_to_car2 = (to_car2.0 / dist, to_car2.1 / dist);
-                    let dot_product = direction.0 * vec_to_car2.0 + direction.1 * vec_to_car2.1;
-                    
-                    // Positive dot product means car2 is ahead of car1
-                    // Negative means car2 is behind
-                    dist * dot_product
-                } else {
-                    0.0
-                }
+                // Positive dot product means car2 is ahead of car1, negative means behind
+                // Return signed distance: positive if ahead, negative if behind
+                distance * dot_product
             } else {
-                0.0
+                // Car1 has no target, use simple distance
+                distance
             }
         } else {
-            0.0
+            // Car1 has no target, use simple distance
+            distance
         }
+    }
+    
+    // Calculate estimated arrival time at intersection based on current speed and distance
+    fn calculate_arrival_time(&self, car: &Car) -> f32 {
+        // If car is already in intersection, use current entry time
+        if car.intersection_entry_time > 0.0 {
+            return car.intersection_entry_time;
+        }
+        
+        // Calculate distance to intersection
+        let distance_to_intersection = self.radar_system.calculate_distance_to_conflict(car.pos);
+        
+        // Get current speed
+        let current_speed = car.speed_controller.get_speed();
+        
+        // Calculate time to reach intersection (distance / speed)
+        let time_to_arrive = if current_speed > 0.1 {
+            distance_to_intersection / current_speed
+        } else {
+            f32::INFINITY // Car is stopped, won't arrive
+        };
+        
+        // Convert to a comparable arrival time value
+        // Smaller values mean arriving sooner
+        time_to_arrive
     }
 }
 
