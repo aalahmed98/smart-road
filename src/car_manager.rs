@@ -328,6 +328,14 @@ impl<'a> CarManager<'a> {
                         }
                         
                         println!("Car {} is yielding, distance: {:.1}px, warning: {:?}", car1.id, distance, car1.warning_state);
+                    } else {
+                        // Car has high priority but should still slow down if other car is very close
+                        if priority1 == Priority::High {
+                            let distance = self.radar_system.calculate_distance_to_conflict(car1.pos);
+                            if distance <= 100.0 {
+                                car1.warning_state = WarningState::Green; // High priority car slows down too when close
+                            }
+                        }
                     }
                 }
                 
@@ -352,6 +360,14 @@ impl<'a> CarManager<'a> {
                         }
                         
                         println!("Car {} is yielding, distance: {:.1}px, warning: {:?}", car2.id, distance, car2.warning_state);
+                    } else {
+                        // Car has high priority but should still slow down if other car is very close
+                        if priority2 == Priority::High {
+                            let distance = self.radar_system.calculate_distance_to_conflict(car2.pos);
+                            if distance <= 100.0 {
+                                car2.warning_state = WarningState::Green; // High priority car slows down too when close
+                            }
+                        }
                     }
                 }
             }
