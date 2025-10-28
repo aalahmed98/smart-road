@@ -27,6 +27,8 @@ pub struct CarManager<'a> {
     pub max_speed: f32,
     pub total_speed_sum: f32,
     pub speed_sample_count: u32,
+    // Intersection capacity management
+    pub intersection_capacity: usize,
 }
 
 impl<'a> CarManager<'a> {
@@ -50,6 +52,8 @@ impl<'a> CarManager<'a> {
             max_speed: 0.0,
             total_speed_sum: 0.0,
             speed_sample_count: 0,
+            // Intersection capacity management
+            intersection_capacity: 5,
         }
     }
     
@@ -84,15 +88,41 @@ impl<'a> CarManager<'a> {
         // Remove inactive cars first
         self.cars.retain(|car| car.active);
         
-        // Track intersection entry times
+        // Track intersection entry times and when cars have passed through
         for car in &mut self.cars {
-            if car.active && self.radar_system.is_in_intersection(car.pos) && car.intersection_entry_time == 0.0 {
-                car.intersection_entry_time = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs_f32();
+            if car.active {
+                if self.radar_system.is_in_intersection(car.pos) {
+                    // Car is inside intersection
+                    if car.intersection_entry_time == 0.0 {
+                        // Just entered - record entry time
+                        car.intersection_entry_time = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs_f32();
+                        // Reset the passed flag when entering
+                        car.has_passed_intersection = false;
+                    }
+                } else {
+                    // Car is outside intersection
+                    if car.intersection_entry_time > 0.0 {
+                        // Car was inside before, now it's outside - it has passed through
+                        if !car.has_passed_intersection {
+                            car.has_passed_intersection = true;
+                        }
+                        // Reset entry time when exiting
+                        car.intersection_entry_time = 0.0;
+                    }
+                }
             }
         }
+        
+        // Only count cars that are actually IN the intersection
+        let cars_in_intersection: Vec<u32> = self.cars.iter()
+            .filter(|car| car.active && car.is_in_intersection() && !car.has_passed_intersection)
+            .map(|car| car.id)
+            .collect();
+        
+        let intersection_full = cars_in_intersection.len() >= self.intersection_capacity;
         
         // Detect cars in intersection
         self.radar_system.detect_cars(&self.cars);
@@ -113,20 +143,42 @@ impl<'a> CarManager<'a> {
         
         for i in 0..self.cars.len() {
             if self.cars[i].active {
-                // Multi-layer collision avoidance system
-                if self.cars[i].check_emergency_braking(&all_cars_data) {
-                    // Layer 1: Emergency brake takes highest priority
-                    self.cars[i].apply_emergency_brake(dt);
+                // Check if car should be stopped before entering intersection
+                let is_approaching_and_blocked = !self.cars[i].has_passed_intersection 
+                    && !self.cars[i].is_in_intersection() 
+                    && self.is_approaching_intersection(&self.cars[i])
+                    && intersection_full;
+                
+                if is_approaching_and_blocked {
+                    // Car is approaching intersection but it's full - stop it
+                    println!("Stopping car {} at distance {} from intersection (capacity full: {}/{})",
+                        self.cars[i].id, 
+                        self.radar_system.calculate_distance_to_conflict(self.cars[i].pos),
+                        cars_in_intersection.len(),
+                        self.intersection_capacity);
+                    self.cars[i].speed_controller.v_target = 0.0;
+                    self.cars[i].speed_controller.update(dt);
                 } else {
-                    // Layer 2: Calculate RVO velocity for smooth avoidance
-                    let rvo_velocity = self.cars[i].calculate_rvo_velocity_simple(dt, &all_cars_data);
-                    self.cars[i].apply_rvo_velocity(rvo_velocity, dt);
+                    // Apply safe distance spacing when approaching intersection
+                    if !self.cars[i].is_in_intersection() && self.is_approaching_intersection(&self.cars[i]) {
+                        self.apply_safe_spacing(i, dt, cars_in_intersection.len());
+                    }
                     
-                    // Layer 3: Apply DWA for optimal speed selection
-                    if let Some(best_speed) = self.cars[i].find_best_speed(dt, &all_cars_data) {
-                        // Only apply DWA if we're in intersection
-                        if self.cars[i].is_in_intersection() {
-                            self.cars[i].apply_dwa_speed(&best_speed, dt);
+                    // Car is allowed to proceed - normal collision avoidance
+                    if self.cars[i].check_emergency_braking(&all_cars_data) {
+                        // Layer 1: Emergency brake takes highest priority
+                        self.cars[i].apply_emergency_brake(dt);
+                    } else {
+                        // Layer 2: Calculate RVO velocity for smooth avoidance
+                        let rvo_velocity = self.cars[i].calculate_rvo_velocity_simple(dt, &all_cars_data);
+                        self.cars[i].apply_rvo_velocity(rvo_velocity, dt);
+                        
+                        // Layer 3: Apply DWA for optimal speed selection
+                        if let Some(best_speed) = self.cars[i].find_best_speed(dt, &all_cars_data) {
+                            // Only apply DWA if we're in intersection
+                            if self.cars[i].is_in_intersection() {
+                                self.cars[i].apply_dwa_speed(&best_speed, dt);
+                            }
                         }
                     }
                 }
@@ -257,11 +309,18 @@ impl<'a> CarManager<'a> {
                         let distance = self.radar_system.calculate_distance_to_conflict(car1.pos);
                         car1.conflict_distance = distance;
                         
-                        // Set warning state based on distance
-                        if distance <= 100.0 {
-                            car1.warning_state = WarningState::Red;
-                        } else if distance <= 200.0 {
-                            car1.warning_state = WarningState::Green;
+                        // Outside intersection: only gentle pre-brake (Green). Inside: allow strong slow (Red).
+                        let inside = self.radar_system.is_in_intersection(car1.pos);
+                        if inside {
+                            if distance <= 100.0 {
+                                car1.warning_state = WarningState::Red;
+                            } else if distance <= 200.0 {
+                                car1.warning_state = WarningState::Green;
+                            }
+                        } else {
+                            if distance <= 200.0 {
+                                car1.warning_state = WarningState::Green;
+                            }
                         }
                         
                         println!("Car {} is yielding, distance: {:.1}px, warning: {:?}", car1.id, distance, car1.warning_state);
@@ -274,11 +333,18 @@ impl<'a> CarManager<'a> {
                         let distance = self.radar_system.calculate_distance_to_conflict(car2.pos);
                         car2.conflict_distance = distance;
                         
-                        // Set warning state based on distance
-                        if distance <= 100.0 {
-                            car2.warning_state = WarningState::Red;
-                        } else if distance <= 200.0 {
-                            car2.warning_state = WarningState::Green;
+                        // Outside intersection: only gentle pre-brake (Green). Inside: allow strong slow (Red).
+                        let inside = self.radar_system.is_in_intersection(car2.pos);
+                        if inside {
+                            if distance <= 100.0 {
+                                car2.warning_state = WarningState::Red;
+                            } else if distance <= 200.0 {
+                                car2.warning_state = WarningState::Green;
+                            }
+                        } else {
+                            if distance <= 200.0 {
+                                car2.warning_state = WarningState::Green;
+                            }
                         }
                         
                         println!("Car {} is yielding, distance: {:.1}px, warning: {:?}", car2.id, distance, car2.warning_state);
@@ -317,6 +383,157 @@ impl<'a> CarManager<'a> {
             0.0
         };
         (self.min_speed, self.max_speed, avg_speed)
+    }
+    
+    // Check if car is approaching intersection (within a certain distance threshold)
+    fn is_approaching_intersection(&self, car: &Car) -> bool {
+        // Define intersection boundaries (same as in Car::is_in_intersection)
+        let intersection_min_x = 300.0;
+        let intersection_max_x = 700.0;
+        let intersection_min_y = 300.0;
+        let intersection_max_y = 700.0;
+        
+        let (x, y) = car.pos;
+        
+        // Only consider cars very close to intersection boundary (stop closer)
+        let approaching_threshold = 80.0; // Reduced from 150 to 80 - cars stop much closer
+        
+        // Only consider cars that are outside the intersection
+        if x >= intersection_min_x && x <= intersection_max_x && y >= intersection_min_y && y <= intersection_max_y {
+            return false; // Already inside
+        }
+        
+        // Check if car will enter intersection based on its next target
+        if let Some(target) = car.path.get_current_target() {
+            let dx = target.x - x;
+            let dy = target.y - y;
+            let distance_to_target = (dx * dx + dy * dy).sqrt();
+            
+            if distance_to_target > 0.0 {
+                // Calculate distance to nearest intersection edge
+                let dist_to_x_min = (x - intersection_min_x).abs();
+                let dist_to_x_max = (x - intersection_max_x).abs();
+                let dist_to_y_min = (y - intersection_min_y).abs();
+                let dist_to_y_max = (y - intersection_max_y).abs();
+                
+                let min_dist_to_edge = dist_to_x_min.min(dist_to_x_max).min(dist_to_y_min).min(dist_to_y_max);
+                
+                // Check if the car's movement direction will take it into the intersection
+                let direction_x = dx / distance_to_target;
+                let direction_y = dy / distance_to_target;
+                
+                // Determine which edge the car is approaching
+                let approaching_edge = if dist_to_x_min < dist_to_x_max.min(dist_to_y_min).min(dist_to_y_max) {
+                    // Approaching from left (x_min edge)
+                    direction_x > 0.0 // Moving right
+                } else if dist_to_x_max < dist_to_y_min.min(dist_to_y_max) {
+                    // Approaching from right (x_max edge)  
+                    direction_x < 0.0 // Moving left
+                } else if dist_to_y_min < dist_to_y_max {
+                    // Approaching from top (y_min edge)
+                    direction_y > 0.0 // Moving down
+                } else {
+                    // Approaching from bottom (y_max edge)
+                    direction_y < 0.0 // Moving up
+                };
+                
+                // Car is approaching if close to edge and moving toward intersection
+                min_dist_to_edge < approaching_threshold && approaching_edge
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+    
+    // Apply safe spacing to maintain 20px distance between cars approaching intersection
+    fn apply_safe_spacing(&mut self, car_index: usize, _dt: f32, cars_in_intersection_count: usize) {
+        let safe_distance = 20.0; // 10px front + 10px back = 20px total
+        let mut min_distance_ahead = f32::INFINITY;
+        let mut min_distance_behind = f32::INFINITY;
+        
+        let car = &self.cars[car_index];
+        
+        // Find closest car ahead and behind in the same direction
+        for other_car in &self.cars {
+            if !other_car.active || other_car.id == car.id {
+                continue;
+            }
+            
+            // Only check cars that are also approaching intersection or in it
+            if !other_car.is_in_intersection() && !self.is_approaching_intersection(other_car) {
+                continue;
+            }
+            
+            // Calculate if other car is ahead or behind
+            let distance = self.calculate_car_separation(car, other_car);
+            
+            if distance > 0.0 && distance < safe_distance {
+                // Car is ahead - too close
+                min_distance_ahead = min_distance_ahead.min(distance);
+            } else if distance < 0.0 && distance.abs() < safe_distance {
+                // Car is behind - too close
+                min_distance_behind = min_distance_behind.min(distance.abs());
+            }
+        }
+        
+        // Adjust speed to maintain safe distance - more aggressive braking to prevent stacking
+        let car = &mut self.cars[car_index];
+        if min_distance_ahead < safe_distance {
+            // Too close to car ahead - slow down or stop
+            if min_distance_ahead < 5.0 {
+                // Very close - stop completely immediately
+                car.speed_controller.v_target = 0.0;
+            } else if min_distance_ahead < 10.0 {
+                // Close - reduce speed to almost zero very quickly
+                car.speed_controller.v_target = 5.0;
+            } else {
+                // Getting close - slow down significantly
+                let speed_reduction = (1.0 - (min_distance_ahead / safe_distance)) * 120.0;
+                car.speed_controller.v_target = (car.speed_controller.v_target - speed_reduction).max(5.0);
+            }
+        } else if min_distance_behind < safe_distance {
+            // Too close to car behind - don't speed up if we're waiting for intersection capacity
+            if cars_in_intersection_count < self.intersection_capacity {
+                // Intersection has space - gentle speed up
+                let speed_increase = (1.0 - (min_distance_behind / safe_distance)) * 15.0;
+                car.speed_controller.v_target = (car.speed_controller.v_target + speed_increase).min(car.speed_controller.v_max);
+            }
+        }
+    }
+    
+    // Calculate separation between two cars (positive = ahead, negative = behind)
+    fn calculate_car_separation(&self, car1: &Car, car2: &Car) -> f32 {
+        // Get direction of car1
+        if let Some(target) = car1.path.get_current_target() {
+            let dx = target.x - car1.pos.0;
+            let dy = target.y - car1.pos.1;
+            let distance = (dx * dx + dy * dy).sqrt();
+            
+            if distance > 0.0 {
+                let direction = (dx / distance, dy / distance);
+                
+                // Vector from car1 to car2
+                let to_car2 = (car2.pos.0 - car1.pos.0, car2.pos.1 - car1.pos.1);
+                let dist = (to_car2.0 * to_car2.0 + to_car2.1 * to_car2.1).sqrt();
+                
+                if dist > 0.0 {
+                    let vec_to_car2 = (to_car2.0 / dist, to_car2.1 / dist);
+                    let dot_product = direction.0 * vec_to_car2.0 + direction.1 * vec_to_car2.1;
+                    
+                    // Positive dot product means car2 is ahead of car1
+                    // Negative means car2 is behind
+                    dist * dot_product
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        }
     }
 }
 

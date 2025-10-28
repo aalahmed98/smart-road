@@ -33,6 +33,7 @@ pub struct Car {
     pub priority: u32,
     pub dynamic_window: DynamicWindow,
     pub best_speed_candidate: Option<SpeedCandidate>, // Best speed found by DWA
+    pub has_passed_intersection: bool, // True if car has completely passed through the intersection
 }
 
 impl Car {
@@ -64,6 +65,7 @@ impl Car {
             priority: id,
             dynamic_window: DynamicWindow::new(),
             best_speed_candidate: None,
+            has_passed_intersection: false,
         }
     }
     
@@ -381,7 +383,7 @@ impl Car {
         for &(other_id, other_pos, other_speed, other_priority) in other_cars {
             if other_id != self.id {
                 let distance = self.distance_to_position(other_pos);
-                if distance < 150.0 {
+                if distance < 100.0 {
                     // Calculate relative velocity
                     let my_speed = self.speed_controller.get_speed();
                     let relative_velocity = my_speed + other_speed;
@@ -413,6 +415,15 @@ impl Car {
     
     // Check if emergency braking should be activated
     pub fn check_emergency_braking(&mut self, other_cars: &[(u32, (f32, f32), f32, u32)]) -> bool {
+        // Only allow emergency braking inside the intersection to reduce premature braking
+        if !self.is_in_intersection() {
+            if self.emergency_brake_active {
+                println!("Emergency brake released: Car {} - outside intersection", self.id);
+            }
+            self.emergency_brake_active = false;
+            return false;
+        }
+
         self.time_to_collision = self.calculate_time_to_collision_with_priority(other_cars);
         
         if self.time_to_collision < self.emergency_brake_threshold {

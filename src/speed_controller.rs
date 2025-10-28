@@ -16,9 +16,9 @@ impl SpeedController {
     pub fn new(initial_speed: f32) -> Self {
         Self {
             v_min: 0.0,
-            v_max: 200.0,
-            a_accel: 500.0,
-            a_brake: -800.0,
+            v_max: 100.0,
+            a_accel: 200.0,
+            a_brake: -1500.0, // Increased braking for faster stops to prevent stacking
             v_target: initial_speed,
             current_speed: initial_speed,
         }
@@ -51,11 +51,11 @@ impl SpeedController {
         match warning_state {
             WarningState::Red => {
                 // Red warning: slowest speed or stop
-                self.v_target = self.v_min;
+                self.v_target = 20.0; // strong slow when inside intersection
             }
             WarningState::Green => {
                 // Green warning: slow speed
-                self.v_target = 80.0;
+                self.v_target = 100.0; // gentle pre-brake outside intersection
             }
             WarningState::None => {
             }
