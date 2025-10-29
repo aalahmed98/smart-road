@@ -176,7 +176,12 @@ impl Car {
     
     pub fn get_radar_hitbox(&self) -> Hitbox {
         let rotation = self.get_rotation();
-        Hitbox::from_car_radar(self.pos, rotation)
+        // Use 2x width if in intersection, 1.5x otherwise
+        if self.is_in_intersection() {
+            Hitbox::from_car_radar_intersection(self.pos, rotation)
+        } else {
+            Hitbox::from_car_radar(self.pos, rotation)
+        }
     }
     
     fn get_rotation(&self) -> f32 {

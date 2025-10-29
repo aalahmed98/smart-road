@@ -190,17 +190,24 @@ impl RadarSystem {
         let rotation1 = self.calculate_rotation(car1.velocity);
         let rotation2 = self.calculate_rotation(car2.velocity);
         
+        // Determine width multiplier based on intersection presence
+        // Use 2x width if in intersection, 1.5x otherwise
+        let car1_in_intersection = self.is_in_intersection(car1.position);
+        let car2_in_intersection = self.is_in_intersection(car2.position);
+        let width1 = if car1_in_intersection { CAR_WIDTH * 2.0 } else { CAR_WIDTH * 1.5 };
+        let width2 = if car2_in_intersection { CAR_WIDTH * 2.0 } else { CAR_WIDTH * 1.5 };
+        
         // Create radar hitboxes for both cars
         let hitbox1 = Hitbox {
             center: car1.position,
-            width: CAR_WIDTH * 1.5,  // 1.5x width
+            width: width1,
             height: CAR_HEIGHT * 2.0,  // 2x height
             rotation: rotation1,
         };
         
         let hitbox2 = Hitbox {
             center: car2.position,
-            width: CAR_WIDTH * 1.5,  // 1.5x width
+            width: width2,
             height: CAR_HEIGHT * 2.0,  // 2x height
             rotation: rotation2,
         };
