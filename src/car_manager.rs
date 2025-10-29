@@ -1,4 +1,4 @@
-git // Car manager handles spawning, updating, and collision detection
+// Car manager handles spawning, updating, and collision detection
 
 use std::collections::HashMap;
 use crate::car::Car;
