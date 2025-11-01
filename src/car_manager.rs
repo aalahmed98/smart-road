@@ -56,10 +56,10 @@ impl<'a> CarManager<'a> {
             total_speed_sum: 0.0,
             speed_sample_count: 0,
             // Intersection capacity management
-            intersection_capacity: 5,
+            intersection_capacity: 4,
 			// Spawn rate limiting
 			last_spawn_instant: None,
-			min_spawn_interval: std::time::Duration::from_millis(250), // 4 cars per second
+			min_spawn_interval: std::time::Duration::from_millis(333), // 4 cars per second
         }
     }
     
@@ -155,9 +155,56 @@ impl<'a> CarManager<'a> {
             .filter(|car| car.active)
             .map(|car| (car.id, car.pos, car.speed_controller.get_speed(), car.priority))
             .collect();
+
+        // PHASE J: Emergency full stop and queue propagation inside intersection
+        // 1) Base hard stop: low-priority cars with Red warning inside intersection
+        let mut hard_stopped: Vec<bool> = vec![false; self.cars.len()];
+        for i in 0..self.cars.len() {
+            if self.cars[i].active
+                && self.cars[i].is_in_intersection()
+                && self.cars[i].is_yielding
+                && matches!(self.cars[i].warning_state, WarningState::Red)
+            {
+                hard_stopped[i] = true;
+            }
+        }
+
+        // 2) Propagate stop to cars that are aligned and behind a stopped car (queueing)
+        // Iterate until stable to allow multi-car chains
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for i in 0..self.cars.len() {
+                if !self.cars[i].active || hard_stopped[i] || !self.cars[i].is_in_intersection() {
+                    continue;
+                }
+                // If any hard-stopped car is ahead and aligned within threshold, stop this car too
+                let mut should_stop = false;
+                for j in 0..self.cars.len() {
+                    if i == j || !hard_stopped[j] || !self.cars[j].active { continue; }
+                    if !self.are_cars_aligned(&self.cars[i], &self.cars[j]) { continue; }
+                    let sep = self.calculate_car_separation(&self.cars[i], &self.cars[j]);
+                    if sep > 0.0 && sep < 150.0 { // ahead and close
+                        should_stop = true;
+                        break;
+                    }
+                }
+                if should_stop {
+                    hard_stopped[i] = true;
+                    changed = true;
+                }
+            }
+        }
         
         for i in 0..self.cars.len() {
             if self.cars[i].active {
+                // Apply PHASE J stop: if this car is hard-stopped, hold at 0 speed this frame
+                if hard_stopped[i] {
+                    self.cars[i].speed_controller.v_target = 0.0;
+                    self.cars[i].speed_controller.update(dt);
+                    // Do not move this car further this frame
+                    continue;
+                }
                 // CARS THAT HAVE PASSED THROUGH INTERSECTION - just drive normally, no restrictions
                 if self.cars[i].has_passed_intersection {
                     // Car already cleared intersection - reset speed target and use normal path following
@@ -199,17 +246,18 @@ impl<'a> CarManager<'a> {
                         if was_stopped_for_capacity {
                             self.cars[i].update(dt);
                         } else {
-                            // Layer 1: Safe spacing when approaching intersection (applies before all others)
-                            let mut spacing_applied = false;
-                            if !self.cars[i].is_in_intersection() && self.is_approaching_intersection(&self.cars[i]) {
-                                self.apply_safe_spacing(i, dt, cars_in_intersection.len());
-                                spacing_applied = true;
-                            }
-                            
-                            // Layer 2: Emergency brake takes highest priority (only inside intersection)
+                            // Layer 1: Emergency brake takes ABSOLUTE HIGHEST PRIORITY
+                            // Checks for imminent collision (TTC < 1.0s) both inside and approaching intersection
                             if self.cars[i].check_emergency_braking(&all_cars_data) {
                                 self.cars[i].apply_emergency_brake(dt);
                             } else {
+                                // Layer 2: Safe spacing when approaching intersection
+                                let mut spacing_applied = false;
+                                if !self.cars[i].is_in_intersection() && self.is_approaching_intersection(&self.cars[i]) {
+                                    self.apply_safe_spacing(i, dt, cars_in_intersection.len());
+                                    spacing_applied = true;
+                                }
+                                
                                 // Layer 3: Warning-based yield (from conflict resolution) if not overriding
                                 if !spacing_applied {
                                     // Extract target position first to avoid borrow conflicts
@@ -283,7 +331,7 @@ impl<'a> CarManager<'a> {
                                         println!("Car {} update failed, skipping", self.cars[i].id);
                                     }
                                 }
-                            }
+                            }  // end of else for emergency braking
                         }
                     }
                 }

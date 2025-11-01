@@ -1,8 +1,8 @@
 // Core type definitions and constants for the traffic simulation
 
 // Car dimensions - shared across all cars
-pub const CAR_WIDTH: f32 = 25.0;
-pub const CAR_HEIGHT: f32 = 50.0;
+pub const CAR_WIDTH: f32 = 20.0;
+pub const CAR_HEIGHT: f32 = 40.0;
 pub const NEAR_MISS_RADIUS: f32 = 60.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,8 +26,8 @@ impl SpeedState {
         match self {
             SpeedState::Stop => 0.0,
             SpeedState::Slow => 80.0,
-            SpeedState::Cruise => 150.0,
-            SpeedState::Fast => 200.0,
+            SpeedState::Cruise => 130.0,
+            SpeedState::Fast => 180.0,
         }
     }
 }

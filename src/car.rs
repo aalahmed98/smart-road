@@ -342,7 +342,8 @@ impl Car {
                 let distance = self.distance_to_position(other_pos);
                 if distance < 150.0 { // Smaller detection radius inside intersection
                     // Only avoid if we have lower priority (yield to higher priority cars)
-                    if other_priority > self.priority {
+                    // Lower numeric value means HIGHER priority
+                    if other_priority < self.priority {
                         let avoidance_vector = self.calculate_avoidance_vector_simple(other_pos, other_speed, dt);
                         self.avoidance_vectors.push(avoidance_vector);
                         
@@ -385,30 +386,64 @@ impl Car {
     pub fn calculate_time_to_collision_with_priority(&self, other_cars: &[(u32, (f32, f32), f32, u32)]) -> f32 {
         let mut min_time = f32::INFINITY;
         
+        // Get my direction vector from current position to next target
+        let my_direction = if let Some(target) = self.path.get_current_target() {
+            let dx = target.x - self.pos.0;
+            let dy = target.y - self.pos.1;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > 0.1 {
+                (dx / dist, dy / dist)
+            } else {
+                (0.0, 0.0)
+            }
+        } else {
+            (0.0, 0.0)
+        };
+        
         for &(other_id, other_pos, other_speed, other_priority) in other_cars {
             if other_id != self.id {
                 let distance = self.distance_to_position(other_pos);
-                if distance < 100.0 {
-                    // Calculate relative velocity
+                if distance < 150.0 {  // Increased detection range
                     let my_speed = self.speed_controller.get_speed();
-                    let relative_velocity = my_speed + other_speed;
                     
-                    if relative_velocity > 0.1 {
-                        let time_to_collision = distance / relative_velocity;
+                    // Calculate vector from me to other car
+                    let dx = other_pos.0 - self.pos.0;
+                    let dy = other_pos.1 - self.pos.1;
+                    
+                    if distance > 0.1 {
+                        let to_other = (dx / distance, dy / distance);
                         
-                        // Priority system: Only brake if we have lower priority
-                        if other_priority > self.priority {
-                            // Other car has higher priority - we should brake
-                            min_time = min_time.min(time_to_collision);
+                        // Check if I'm heading toward the other car (dot product)
+                        let dot = my_direction.0 * to_other.0 + my_direction.1 * to_other.1;
+                        
+                        // Only consider collision if heading somewhat toward each other (dot > 0.5 means < 60 degrees)
+                        if dot > 0.5 {
+                            // Calculate closing velocity (how fast we're approaching)
+                            // This is my speed component in the direction of the other car
+                            let my_closing_speed = my_speed * dot;
                             
-                        // Debug: Print TTC calculation for nearby cars
-                        if distance < 50.0 {
-                            println!("Car {} (priority {}) yields to Car {} (priority {}) - Distance={:.1}, TTC={:.2}s", 
-                                self.id, self.priority, other_id, other_priority, distance, time_to_collision);
-                        }
-                        } else {
-                            // We have higher or equal priority - continue normally
-                            // (No debug output to reduce spam)
+                            // For proper relative velocity, we'd need other car's direction too
+                            // For now, estimate: if they're also moving fast, they might be approaching
+                            // Simplified: use my closing speed as conservative estimate
+                            let closing_velocity = my_closing_speed;
+                            
+                            if closing_velocity > 0.1 {
+                                let time_to_collision = distance / closing_velocity;
+                                
+                                // Priority system: Only brake if we have lower or EQUAL priority
+                                // Lower numeric value means HIGHER priority
+                                if other_priority <= self.priority {
+                                    // Other car has higher or equal priority - we should brake
+                                    min_time = min_time.min(time_to_collision);
+                                    
+                                    // Debug: Print TTC calculation for nearby cars
+                                    if distance < 60.0 && time_to_collision < 2.0 {
+                                        println!("Car {} (priority {}) yields to Car {} (priority {}) - Distance={:.1}, Closing={:.1}, TTC={:.2}s", 
+                                            self.id, self.priority, other_id, other_priority, distance, closing_velocity, time_to_collision);
+                                    }
+                                }
+                                // If we have higher priority, don't brake for them
+                            }
                         }
                     }
                 }
@@ -420,20 +455,14 @@ impl Car {
     
     // Check if emergency braking should be activated
     pub fn check_emergency_braking(&mut self, other_cars: &[(u32, (f32, f32), f32, u32)]) -> bool {
-        // Only allow emergency braking inside the intersection to reduce premature braking
-        if !self.is_in_intersection() {
-            if self.emergency_brake_active {
-                println!("Emergency brake released: Car {} - outside intersection", self.id);
-            }
-            self.emergency_brake_active = false;
-            return false;
-        }
-
+        // Calculate time to collision for all nearby cars
         self.time_to_collision = self.calculate_time_to_collision_with_priority(other_cars);
         
+        // Emergency brake activates when TTC is critically low
         if self.time_to_collision < self.emergency_brake_threshold {
             if !self.emergency_brake_active {
-                println!("EMERGENCY BRAKE: Car {} - TTC: {:.2}s", self.id, self.time_to_collision);
+                let location = if self.is_in_intersection() { "inside" } else { "approaching" };
+                println!("EMERGENCY BRAKE: Car {} ({}) - TTC: {:.2}s", self.id, location, self.time_to_collision);
             }
             self.emergency_brake_active = true;
             true

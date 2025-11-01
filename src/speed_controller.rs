@@ -17,8 +17,8 @@ impl SpeedController {
         Self {
             v_min: 0.0,
             v_max: 100.0,
-            a_accel: 200.0,
-            a_brake: -1500.0, // Increased braking for faster stops to prevent stacking
+            a_accel: 100.0,
+            a_brake: -1800.0, // Increased braking for faster stops to prevent stacking
             v_target: initial_speed,
             current_speed: initial_speed,
         }
