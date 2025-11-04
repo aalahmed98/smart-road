@@ -25,6 +25,9 @@ impl SpeedController {
     }
     
     pub fn update(&mut self, dt: f32) {
+        // Safety clamp: Ensure v_target never exceeds v_max (defensive programming)
+        self.v_target = self.v_target.min(self.v_max).max(self.v_min);
+        
         // Calculate desired speed change
         let dv = self.v_target - self.current_speed;
 
@@ -37,7 +40,7 @@ impl SpeedController {
             dv
         };
 
-        // Update speed and clamp to limits
+        // Update speed and clamp to limits (double safety)
         self.current_speed = (self.current_speed + dv_limited)
             .max(self.v_min)
             .min(self.v_max);
@@ -58,8 +61,11 @@ impl SpeedController {
                 self.v_target = 100.0; // gentle pre-brake outside intersection
             }
             WarningState::None => {
+                self.v_target = self.v_max;
             }
         }
+        // Safety clamp: Ensure v_target never exceeds v_max
+        self.v_target = self.v_target.min(self.v_max).max(self.v_min);
         self.update(dt);
     }
 }

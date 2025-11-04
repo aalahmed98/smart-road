@@ -34,6 +34,7 @@ pub struct Car {
     pub dynamic_window: DynamicWindow,
     pub best_speed_candidate: Option<SpeedCandidate>, // Best speed found by DWA
     pub has_passed_intersection: bool, // True if car has completely passed through the intersection
+    pub distance_traveled: f32, // Track total distance traveled to detect stuck cars
 }
 
 impl Car {
@@ -66,11 +67,18 @@ impl Car {
             dynamic_window: DynamicWindow::new(),
             best_speed_candidate: None,
             has_passed_intersection: false,
+            distance_traveled: 0.0,
         }
     }
     
     pub fn update(&mut self, dt: f32) {
         if !self.active || self.path.is_complete() {
+            if !self.active {
+                println!("DEBUG Car {}: Not active", self.id);
+            }
+            if self.path.is_complete() {
+                println!("DEBUG Car {}: Path complete", self.id);
+            }
             return;
         }
         
@@ -78,6 +86,15 @@ impl Car {
             let dx = target.x - self.pos.0;
             let dy = target.y - self.pos.1;
             let distance = (dx * dx + dy * dy).sqrt();
+            
+            static mut DEBUG_COUNTER: u32 = 0;
+            unsafe {
+                DEBUG_COUNTER += 1;
+                if DEBUG_COUNTER % 300 == 0 {
+                    println!("DEBUG Car {}: update() called - pos=({:.1}, {:.1}), target=({:.1}, {:.1}), dist={:.1}, speed={:.1}",
+                        self.id, self.pos.0, self.pos.1, target.x, target.y, distance, self.speed_controller.get_speed());
+                }
+            }
             
             if distance < 5.0 { // Close enough to waypoint
                 if !self.path.advance_to_next() {
@@ -92,6 +109,7 @@ impl Car {
                 
                 let distance_moved = move_ratio * distance;
                 self.s_now += distance_moved;
+                self.distance_traveled += distance_moved;
 
                 self.pos.0 += dx * move_ratio;
                 self.pos.1 += dy * move_ratio;
@@ -370,10 +388,11 @@ impl Car {
     
     // Check if car is inside the intersection area
     pub fn is_in_intersection(&self) -> bool {
-        // Define intersection boundaries
-        let intersection_min_x = 300.0;
-        let intersection_max_x = 700.0;
-        let intersection_min_y = 300.0;
+        // Define intersection boundaries - MUST match RadarSystem bounds!
+        // RadarSystem uses (325.0, 360.0, 675.0, 700.0)
+        let intersection_min_x = 325.0;
+        let intersection_max_x = 675.0;
+        let intersection_min_y = 360.0;
         let intersection_max_y = 700.0;
         
         self.pos.0 >= intersection_min_x && 
@@ -416,11 +435,14 @@ impl Car {
                         // Check if I'm heading toward the other car (dot product)
                         let dot = my_direction.0 * to_other.0 + my_direction.1 * to_other.1;
                         
+                        // CRITICAL FIX: Always brake for STOPPED cars in your path (prevents collisions with stopped cars)
+                        let stopped_car_ahead = other_speed < 1.0 && distance < 80.0 && dot > 0.3;
+                        
                         // Only consider collision if heading somewhat toward each other (dot > 0.5 means < 60 degrees)
-                        if dot > 0.5 {
+                        if dot > 0.5 || stopped_car_ahead {
                             // Calculate closing velocity (how fast we're approaching)
                             // This is my speed component in the direction of the other car
-                            let my_closing_speed = my_speed * dot;
+                            let my_closing_speed = my_speed * dot.max(0.3); // Minimum for stopped cars
                             
                             // For proper relative velocity, we'd need other car's direction too
                             // For now, estimate: if they're also moving fast, they might be approaching
@@ -430,19 +452,22 @@ impl Car {
                             if closing_velocity > 0.1 {
                                 let time_to_collision = distance / closing_velocity;
                                 
-                                // Priority system: Only brake if we have lower or EQUAL priority
+                                // Priority system: Brake if lower priority OR if stopped car in path
                                 // Lower numeric value means HIGHER priority
-                                if other_priority <= self.priority {
-                                    // Other car has higher or equal priority - we should brake
+                                let should_brake = other_priority < self.priority || stopped_car_ahead;
+                                
+                                if should_brake {
+                                    // We should brake for this car
                                     min_time = min_time.min(time_to_collision);
                                     
                                     // Debug: Print TTC calculation for nearby cars
                                     if distance < 60.0 && time_to_collision < 2.0 {
-                                        println!("Car {} (priority {}) yields to Car {} (priority {}) - Distance={:.1}, Closing={:.1}, TTC={:.2}s", 
-                                            self.id, self.priority, other_id, other_priority, distance, closing_velocity, time_to_collision);
+                                        let reason = if stopped_car_ahead { "STOPPED CAR" } else { "priority" };
+                                        println!("Car {} yields to Car {} ({}) - Distance={:.1}, TTC={:.2}s", 
+                                            self.id, other_id, reason, distance, time_to_collision);
                                     }
                                 }
-                                // If we have higher priority, don't brake for them
+                                // If we have higher priority and car is moving, don't brake
                             }
                         }
                     }
@@ -715,7 +740,9 @@ impl Car {
                 continue;
             }
             
-            let candidate = self.evaluate_speed(speed, other_cars);
+            // Safety clamp: Ensure sampled speed never exceeds v_max
+            let clamped_speed = speed.min(self.speed_controller.v_max).max(self.speed_controller.v_min);
+            let candidate = self.evaluate_speed(clamped_speed, other_cars);
             candidates.push(candidate);
         }
         
@@ -802,25 +829,33 @@ impl Car {
     }
     
     /// Apply the best speed found by DWA
+    /// CRITICAL: Inside intersection, this only updates speed - RVO handles movement to avoid double movement
     pub fn apply_dwa_speed(&mut self, candidate: &SpeedCandidate, dt: f32) {
-        // Update speed controller with the chosen speed
-        self.speed_controller.v_target = candidate.speed;
+        // Update speed controller with the chosen speed - CLAMP to ensure never exceeds v_max
+        self.speed_controller.v_target = candidate.speed
+            .max(self.speed_controller.v_min)
+            .min(self.speed_controller.v_max);
         self.speed_controller.update(dt);
         
-        // Apply the speed to position
-        if let Some(target) = self.path.get_current_target() {
-            let dx = target.x - self.pos.0;
-            let dy = target.y - self.pos.1;
-            let distance = (dx * dx + dy * dy).sqrt();
-            
-            if distance > 5.0 {
-                let move_distance = self.speed_controller.get_speed() * dt;
-                let move_ratio = (move_distance / distance).min(1.0);
+        // CRITICAL FIX: Only move if NOT inside intersection (RVO handles movement inside intersection)
+        // This prevents double movement (2x speed bug)
+        if !self.is_in_intersection() {
+            // Outside intersection - apply movement
+            if let Some(target) = self.path.get_current_target() {
+                let dx = target.x - self.pos.0;
+                let dy = target.y - self.pos.1;
+                let distance = (dx * dx + dy * dy).sqrt();
                 
-                self.pos.0 += dx * move_ratio;
-                self.pos.1 += dy * move_ratio;
+                if distance > 5.0 {
+                    let move_distance = self.speed_controller.get_speed() * dt;
+                    let move_ratio = (move_distance / distance).min(1.0);
+                    
+                    self.pos.0 += dx * move_ratio;
+                    self.pos.1 += dy * move_ratio;
+                }
             }
         }
+        // Inside intersection: RVO (apply_rvo_velocity) handles movement, DWA only sets speed
     }
 }
 
