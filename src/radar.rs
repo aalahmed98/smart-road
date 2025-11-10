@@ -282,5 +282,81 @@ impl RadarSystem {
             min_vertical
         }
     }
+    
+    // Calculate conflict point between two paths (where they intersect)
+    // Returns the conflict point if paths intersect within intersection bounds, None otherwise
+    pub fn calculate_conflict_point(&self, car1: &Car, car2: &Car) -> Option<(f32, f32)> {
+        let waypoints1 = car1.path.waypoints();
+        let waypoints2 = car2.path.waypoints();
+        
+        // Check each segment of path1 against each segment of path2
+        for i in 0..waypoints1.len().saturating_sub(1) {
+            let p1_start = &waypoints1[i];
+            let p1_end = &waypoints1[i + 1];
+            
+            for j in 0..waypoints2.len().saturating_sub(1) {
+                let p2_start = &waypoints2[j];
+                let p2_end = &waypoints2[j + 1];
+                
+                // Check if line segments intersect
+                if let Some(intersection) = self.line_segment_intersection(
+                    (p1_start.x, p1_start.y),
+                    (p1_end.x, p1_end.y),
+                    (p2_start.x, p2_start.y),
+                    (p2_end.x, p2_end.y),
+                ) {
+                    // Check if intersection is within intersection bounds
+                    if self.is_in_intersection(intersection) {
+                        return Some(intersection);
+                    }
+                }
+            }
+        }
+        
+        None
+    }
+    
+    // Calculate intersection point of two line segments
+    // Returns None if segments don't intersect
+    fn line_segment_intersection(
+        &self,
+        p1: (f32, f32),
+        p2: (f32, f32),
+        p3: (f32, f32),
+        p4: (f32, f32),
+    ) -> Option<(f32, f32)> {
+        let (x1, y1) = p1;
+        let (x2, y2) = p2;
+        let (x3, y3) = p3;
+        let (x4, y4) = p4;
+        
+        let denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+        
+        // Lines are parallel
+        if denom.abs() < 1e-6 {
+            return None;
+        }
+        
+        let t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom;
+        let u = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / denom;
+        
+        // Check if intersection is within both segments
+        if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 {
+            let x = x1 + t * (x2 - x1);
+            let y = y1 + t * (y2 - y1);
+            Some((x, y))
+        } else {
+            None
+        }
+    }
+    
+    // Calculate distance from car position to conflict point
+    // Uses direct Euclidean distance for simplicity
+    pub fn calculate_distance_to_conflict_point(&self, car: &Car, conflict_point: (f32, f32)) -> f32 {
+        let car_pos = car.pos;
+        let dx = conflict_point.0 - car_pos.0;
+        let dy = conflict_point.1 - car_pos.1;
+        (dx * dx + dy * dy).sqrt()
+    }
 }
 

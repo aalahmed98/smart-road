@@ -32,6 +32,8 @@ pub struct CarManager<'a> {
 	// Spawn rate limiting
 	pub last_spawn_instant: Option<std::time::Instant>,
 	pub min_spawn_interval: std::time::Duration,
+	// Conflict resolution: track which car is currently allowed to proceed
+	pub active_priority_car: Option<u32>, // Car ID that's currently allowed to proceed
 }
 
 impl<'a> CarManager<'a> {
@@ -60,6 +62,8 @@ impl<'a> CarManager<'a> {
 			// Spawn rate limiting
 			last_spawn_instant: None,
 			min_spawn_interval: std::time::Duration::from_millis(333), // 4 cars per second
+			// Conflict resolution: track which car is currently allowed to proceed
+			active_priority_car: None,
         }
     }
     
@@ -109,14 +113,14 @@ impl<'a> CarManager<'a> {
         static mut FRAME_COUNT: u32 = 0;
         unsafe {
             FRAME_COUNT += 1;
-            if FRAME_COUNT % 60 == 0 {
-                println!("\n=== DEBUG: {} active cars ===", self.cars.len());
-                for car in &self.cars {
-                    println!("Car {}: pos=({:.1}, {:.1}), speed={:.1}, v_target={:.1}, active={}, has_passed={}",
-                        car.id, car.pos.0, car.pos.1, car.speed_controller.get_speed(), 
-                        car.speed_controller.v_target, car.active, car.has_passed_intersection);
-                }
-            }
+            // if FRAME_COUNT % 60 == 0 {
+            //     println!("\n=== DEBUG: {} active cars ===", self.cars.len());
+            //     for car in &self.cars {
+            //         println!("Car {}: pos=({:.1}, {:.1}), speed={:.1}, v_target={:.1}, active={}, has_passed={}",
+            //             car.id, car.pos.0, car.pos.1, car.speed_controller.get_speed(), 
+            //             car.speed_controller.v_target, car.active, car.has_passed_intersection);
+            //     }
+            // }
         }
         
         // Track intersection entry times and when cars have passed through
@@ -142,33 +146,56 @@ impl<'a> CarManager<'a> {
                         }
                         // Reset entry time when exiting
                         car.intersection_entry_time = 0.0;
+                        
+                        // CRITICAL: Clear active_priority_car if it left the intersection
+                        if Some(car.id) == self.active_priority_car {
+                            // println!("DEBUG: Active priority car {} left intersection, clearing", car.id);
+                            self.active_priority_car = None;
+                        }
+                        
+                        // CRITICAL: Clear yield status when car leaves intersection
+                        // This prevents cars from continuing to yield to cars that have left
+                        if car.is_yielding {
+                            car.is_yielding = false;
+                            car.warning_state = WarningState::None;
+                            car.conflict_distance = f32::INFINITY;
+                            // println!("DEBUG: Car {} left intersection, cleared yield status", car.id);
+                        }
+                        
+                        // CRITICAL: Remove priority speed boost when car leaves intersection
+                        if car.has_priority_boost {
+                            car.has_priority_boost = false;
+                            car.speed_controller.v_max = 100.0;
+                            car.speed_controller.v_target = car.speed_controller.v_target.min(100.0);
+                            println!("PRIORITY BOOST REMOVED: Car {} lost boost (left intersection)", car.id);
+                        }
                     }
                 }
             }
         }
         
         // Only count cars that are actually IN the intersection
-        let cars_in_intersection: Vec<u32> = self.cars.iter()
+        // Note: This is kept for potential future use, but capacity is now checked dynamically
+        let _cars_in_intersection: Vec<u32> = self.cars.iter()
             .filter(|car| car.active && car.is_in_intersection() && !car.has_passed_intersection)
             .map(|car| car.id)
             .collect();
-        
-        let intersection_full = cars_in_intersection.len() >= self.intersection_capacity;
         
         // Detect cars in intersection
         self.radar_system.detect_cars(&self.cars);
         
         // Detect conflicts and set yielding status
         let conflicts = self.radar_system.detect_conflicts(self.conflict_detector.prediction_time);
-        if !conflicts.is_empty() {
-            println!("Detected {} conflicts", conflicts.len());
-        }
+        // if !conflicts.is_empty() {
+        //     println!("Detected {} conflicts", conflicts.len());
+        // }
         self.resolve_conflicts(conflicts);
         
         // Update cars with RVO collision avoidance
         // Collect all car data to avoid borrow conflicts
+        // CRITICAL: Exclude cars that have passed through intersection - they're no longer relevant for collision checks
         let all_cars_data: Vec<(u32, (f32, f32), f32, u32)> = self.cars.iter()
-            .filter(|car| car.active)
+            .filter(|car| car.active && !car.has_passed_intersection)
             .map(|car| (car.id, car.pos, car.speed_controller.get_speed(), car.priority))
             .collect();
 
@@ -239,8 +266,8 @@ impl<'a> CarManager<'a> {
                     if !has_car_ahead {
                         let distance_to_intersection = self.radar_system.calculate_distance_to_conflict(self.cars[i].pos);
                         if distance_to_intersection > 200.0 {
-                            println!("KICKSTART: Car {} genuinely stuck at ({:.1}, {:.1}), no car ahead, restarting...",
-                                self.cars[i].id, self.cars[i].pos.0, self.cars[i].pos.1);
+                            // println!("KICKSTART: Car {} genuinely stuck at ({:.1}, {:.1}), no car ahead, restarting...",
+                            //     self.cars[i].id, self.cars[i].pos.0, self.cars[i].pos.1);
                             self.cars[i].speed_controller.v_target = self.cars[i].speed_controller.v_max;
                             self.cars[i].speed_controller.current_speed = 20.0;
                         }
@@ -249,11 +276,89 @@ impl<'a> CarManager<'a> {
             }
         }
         
+        // OPTION 3: Force hard-stopped cars to clear if they're blocking a priority car
+        // Check if any priority car is blocked by a hard-stopped car
+        for i in 0..self.cars.len() {
+            if !self.cars[i].active || !self.cars[i].is_in_intersection() {
+                continue;
+            }
+            
+            // Check if this is the active priority car
+            let is_priority_car = Some(self.cars[i].id) == self.active_priority_car;
+            
+            if is_priority_car && !hard_stopped[i] {
+                // Priority car - check if blocked by hard-stopped car
+                // Get priority car's direction
+                let priority_car_dir = if let Some(target) = self.cars[i].path.get_current_target() {
+                    let dx = target.x - self.cars[i].pos.0;
+                    let dy = target.y - self.cars[i].pos.1;
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    if dist > 0.1 {
+                        Some((dx / dist, dy / dist))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                
+                if let Some(priority_dir) = priority_car_dir {
+                    for j in 0..self.cars.len() {
+                        if i == j || !self.cars[j].active || !hard_stopped[j] {
+                            continue;
+                        }
+                        
+                        // Calculate distance and direction to hard-stopped car
+                        let dx = self.cars[j].pos.0 - self.cars[i].pos.0;
+                        let dy = self.cars[j].pos.1 - self.cars[i].pos.1;
+                        let distance = (dx * dx + dy * dy).sqrt();
+                        
+                        if distance < 0.1 {
+                            continue; // Same position
+                        }
+                        
+                        let to_blocking_car = (dx / distance, dy / distance);
+                        
+                        // Check if hard-stopped car is in priority car's forward path
+                        // Use dot product to check if blocking car is ahead (within 90 degrees)
+                        let _dot = priority_dir.0 * to_blocking_car.0 + priority_dir.1 * to_blocking_car.1;
+                        
+                        // CRITICAL FIX: Only clear cars that are in the SAME LANE (aligned)
+                        // For crossing paths, clearing the car makes it move toward the priority car (collision!)
+                        // Check if cars are aligned (same path) - this handles same-lane blocking
+                        let is_aligned_and_blocking = self.are_cars_aligned(&self.cars[i], &self.cars[j]) 
+                            && self.calculate_car_separation(&self.cars[i], &self.cars[j]) > 0.0 
+                            && self.calculate_car_separation(&self.cars[i], &self.cars[j]) < 100.0;
+                        
+                        // ONLY clear if cars are aligned (same lane)
+                        // Do NOT clear for crossing paths (high dot product but not aligned)
+                        if is_aligned_and_blocking {
+                            // Force the hard-stopped car to clear by allowing it to proceed
+                            println!("PRIORITY CLEARANCE: Car {} (hard-stopped) blocking priority Car {} (distance: {:.1}px, same lane)",
+                                self.cars[j].id, self.cars[i].id, distance);
+                            hard_stopped[j] = false; // Remove from hard-stopped list
+                            self.cars[j].is_yielding = false; // Clear yield status
+                            self.cars[j].warning_state = WarningState::None; // Clear warning
+                            self.cars[j].speed_controller.v_target = self.cars[j].speed_controller.v_max; // Resume speed
+                        }
+                        // For crossing paths: car stays hard-stopped until priority car clears
+                    }
+                }
+            }
+        }
+        
+        // Track how many cars have entered the intersection this frame
+        // This prevents multiple cars from entering simultaneously
+        let mut cars_entered_this_frame = 0;
+        // Track how many cars have been resumed this frame (even if they won't enter)
+        // This prevents multiple cars from resuming simultaneously
+        let mut cars_resumed_this_frame = 0;
+        
         for i in 0..self.cars.len() {
             if self.cars[i].active {
                 // Apply PHASE J stop: if this car is hard-stopped, hold at 0 speed this frame
                 if hard_stopped[i] {
-                    println!("DEBUG: Car {} hard-stopped at pos ({:.1}, {:.1})", self.cars[i].id, self.cars[i].pos.0, self.cars[i].pos.1);
+                    // println!("DEBUG: Car {} hard-stopped at pos ({:.1}, {:.1})", self.cars[i].id, self.cars[i].pos.0, self.cars[i].pos.1);
                     self.cars[i].speed_controller.v_target = 0.0;
                     self.cars[i].speed_controller.update(dt);
                     // Do not move this car further this frame
@@ -265,6 +370,18 @@ impl<'a> CarManager<'a> {
                     self.cars[i].speed_controller.v_target = self.cars[i].speed_controller.v_max;
                     self.cars[i].update(dt);
                 } else {
+                    // CRITICAL: Recalculate intersection count dynamically for each car
+                    // This ensures we catch cars that just exited in previous iterations
+                    // OPTION 3: Count ALL cars (including hard-stopped) to prevent >4 cars physically
+                    let current_count = self.cars.iter()
+                        .filter(|car| {
+                            car.active 
+                                && car.is_in_intersection() 
+                                && !car.has_passed_intersection
+                        })
+                        .count();
+                    let intersection_full = current_count >= self.intersection_capacity;
+                    
                     // Car hasn't passed yet - apply collision avoidance
                     let is_approaching_and_blocked = !self.cars[i].has_passed_intersection 
                         && !self.cars[i].is_in_intersection() 
@@ -273,11 +390,11 @@ impl<'a> CarManager<'a> {
                     
                     if is_approaching_and_blocked {
                         // Car is approaching intersection but it's full - stop it
-                        println!("DEBUG: Stopping car {} at pos ({:.1}, {:.1}), distance {} from intersection (capacity full: {}/{})",
-                            self.cars[i].id, self.cars[i].pos.0, self.cars[i].pos.1,
-                            self.radar_system.calculate_distance_to_conflict(self.cars[i].pos),
-                            cars_in_intersection.len(),
-                            self.intersection_capacity);
+                        // println!("DEBUG: Stopping car {} at pos ({:.1}, {:.1}), distance {} from intersection (capacity full: {}/{})",
+                        //     self.cars[i].id, self.cars[i].pos.0, self.cars[i].pos.1,
+                        //     self.radar_system.calculate_distance_to_conflict(self.cars[i].pos),
+                        //     current_count,
+                        //     self.intersection_capacity);
                         self.cars[i].speed_controller.v_target = 0.0;
                         self.cars[i].speed_controller.update(dt);
                     } else {
@@ -286,13 +403,135 @@ impl<'a> CarManager<'a> {
                         let was_stopped_for_capacity = self.cars[i].speed_controller.v_target == 0.0 
                             && self.is_approaching_intersection(&self.cars[i])
                             && !self.cars[i].is_in_intersection();
+                        
                         if was_stopped_for_capacity {
-                            // Was stopped due to capacity, but intersection now has space - resume immediately
-                            println!("Resuming car {} (intersection has space: {}/{})", 
-                                self.cars[i].id, 
-                                cars_in_intersection.len(), 
-                                self.intersection_capacity);
-                            self.cars[i].speed_controller.v_target = self.cars[i].speed_controller.v_max;
+                            // CRITICAL FIX: Check if this car would enter the intersection this frame
+                            // and if allowing it would exceed capacity
+                            let would_enter_this_frame = if let Some(target) = self.cars[i].path.get_current_target() {
+                                let dx = target.x - self.cars[i].pos.0;
+                                let dy = target.y - self.cars[i].pos.1;
+                                let distance = (dx * dx + dy * dy).sqrt();
+                                if distance > 0.0 {
+                                    let speed = self.cars[i].speed_controller.get_speed();
+                                    let move_distance = speed * dt;
+                                    let move_ratio = (move_distance / distance).min(1.0);
+                                    
+                                    let new_x = self.cars[i].pos.0 + dx * move_ratio;
+                                    let new_y = self.cars[i].pos.1 + dy * move_ratio;
+                                    
+                                    let intersection_min_x = 325.0;
+                                    let intersection_max_x = 675.0;
+                                    let intersection_min_y = 360.0;
+                                    let intersection_max_y = 700.0;
+                                    
+                                    new_x >= intersection_min_x && new_x <= intersection_max_x &&
+                                    new_y >= intersection_min_y && new_y <= intersection_max_y
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            
+                            // Only resume if:
+                            // 1. There's space in the intersection (current_count < capacity)
+                            // 2. Allowing this car wouldn't exceed capacity (current_count + cars_entered_this_frame < capacity)
+                            // 3. OR this is the active priority car (priority system takes precedence)
+                            let is_active_priority = Some(self.cars[i].id) == self.active_priority_car;
+                            let can_enter = current_count < self.intersection_capacity 
+                                && (current_count + cars_entered_this_frame < self.intersection_capacity || is_active_priority);
+                            
+                            if can_enter && would_enter_this_frame {
+                                // This car would enter - increment counter
+                                cars_entered_this_frame += 1;
+                                // println!("Resuming car {} (intersection has space: {}/{}, entries this frame: {})", 
+                                //     self.cars[i].id, 
+                                //     current_count, 
+                                //     self.intersection_capacity,
+                                //     cars_entered_this_frame);
+                                self.cars[i].speed_controller.v_target = self.cars[i].speed_controller.v_max;
+                            } else if !can_enter {
+                                // Still full or would exceed capacity - don't resume
+                                // if would_enter_this_frame {
+                                //     println!("CAPACITY ENFORCEMENT: Car {} blocked from entering (current: {}, entries this frame: {}, capacity: {})", 
+                                //         self.cars[i].id, current_count, cars_entered_this_frame, self.intersection_capacity);
+                                // }
+                                // Keep car stopped
+                                self.cars[i].speed_controller.v_target = 0.0;
+                                self.cars[i].speed_controller.update(dt);
+                                continue;
+                            } else {
+                                // Car wouldn't enter this frame, but space is available
+                                // CRITICAL: Re-check with TARGET speed (v_max) to ensure it really won't enter
+                                // because after resuming, the car will accelerate to v_max
+                                let would_enter_with_target_speed = if let Some(target) = self.cars[i].path.get_current_target() {
+                                    let dx = target.x - self.cars[i].pos.0;
+                                    let dy = target.y - self.cars[i].pos.1;
+                                    let distance = (dx * dx + dy * dy).sqrt();
+                                    if distance > 0.0 {
+                                        let target_speed = self.cars[i].speed_controller.v_max; // Use target speed, not current
+                                        let move_distance = target_speed * dt;
+                                        let move_ratio = (move_distance / distance).min(1.0);
+                                        
+                                        let new_x = self.cars[i].pos.0 + dx * move_ratio;
+                                        let new_y = self.cars[i].pos.1 + dy * move_ratio;
+                                        
+                                        let intersection_min_x = 325.0;
+                                        let intersection_max_x = 675.0;
+                                        let intersection_min_y = 360.0;
+                                        let intersection_max_y = 700.0;
+                                        
+                                        new_x >= intersection_min_x && new_x <= intersection_max_x &&
+                                        new_y >= intersection_min_y && new_y <= intersection_max_y
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                };
+                                
+                                // Only resume if it REALLY won't enter this frame even with target speed
+                                // AND we haven't already resumed any cars this frame (only ONE car can resume per frame)
+                                if !would_enter_with_target_speed && cars_resumed_this_frame == 0 {
+                                    // Safe to resume - won't enter this frame and no other cars resumed
+                                    cars_resumed_this_frame += 1; // Track that we resumed a car
+                                    // println!("Resuming car {} (intersection has space: {}/{}, won't enter this frame even at target speed)", 
+                                    //     self.cars[i].id, 
+                                    //     current_count, 
+                                    //     self.intersection_capacity);
+                                    self.cars[i].speed_controller.v_target = self.cars[i].speed_controller.v_max;
+                                } else if would_enter_with_target_speed {
+                                    // Would enter with target speed - treat as entering this frame
+                                    if current_count + cars_entered_this_frame < self.intersection_capacity || is_active_priority {
+                                        cars_entered_this_frame += 1;
+                                        // println!("Resuming car {} (intersection has space: {}/{}, WILL enter this frame at target speed, entries: {})", 
+                                        //     self.cars[i].id, 
+                                        //     current_count, 
+                                        //     self.intersection_capacity,
+                                        //     cars_entered_this_frame);
+                                        self.cars[i].speed_controller.v_target = self.cars[i].speed_controller.v_max;
+                                    } else {
+                                        // Would exceed capacity - keep stopped
+                                        // println!("CAPACITY ENFORCEMENT: Car {} blocked (would enter at target speed, current: {}, entries: {}, capacity: {})", 
+                                        //     self.cars[i].id, current_count, cars_entered_this_frame, self.intersection_capacity);
+                                        self.cars[i].speed_controller.v_target = 0.0;
+                                        self.cars[i].speed_controller.update(dt);
+                                        continue;
+                                    }
+                                } else {
+                                    // Another car already entered/resumed this frame - don't resume to prevent multiple entries
+                                    // let reason = if cars_entered_this_frame > 0 {
+                                    //     format!("another car already entered this frame, entries: {}", cars_entered_this_frame)
+                                    // } else {
+                                    //     format!("another car already resumed this frame, resumed: {}", cars_resumed_this_frame)
+                                    // };
+                                    // println!("CAPACITY ENFORCEMENT: Car {} blocked ({})", 
+                                    //     self.cars[i].id, reason);
+                                    self.cars[i].speed_controller.v_target = 0.0;
+                                    self.cars[i].speed_controller.update(dt);
+                                    continue;
+                                }
+                            }
                         }
                         
                         // PHASE I: Multi-Layer Hybrid Integration System
@@ -303,13 +542,96 @@ impl<'a> CarManager<'a> {
                             // Layer 1: Emergency brake takes ABSOLUTE HIGHEST PRIORITY
                             // Checks for imminent collision (TTC < 1.0s) both inside and approaching intersection
                             if self.cars[i].check_emergency_braking(&all_cars_data) {
-                                self.cars[i].apply_emergency_brake(dt);
+                                // CRITICAL FIX: If this is the active priority car and it's braking for a stopped car,
+                                // check if that stopped car is yielding. If so, don't stop completely - just slow down.
+                                let is_priority_car = Some(self.cars[i].id) == self.active_priority_car;
+                                let is_braking_for_stopped = self.cars[i].is_stopped_car_ahead;
+                                
+                                if is_priority_car && is_braking_for_stopped {
+                                    // Priority car braking for stopped car - check if it's a yielding car
+                                    let mut should_override_brake = false;
+                                    
+                                    // Find the stopped car that's causing the brake
+                                    for other_car in &self.cars {
+                                        if other_car.id == self.cars[i].id || !other_car.active {
+                                            continue;
+                                        }
+                                        
+                                        // Check if this car is stopped and in the priority car's path
+                                        let other_speed = other_car.speed_controller.get_speed();
+                                        if other_speed < 1.0 {
+                                            let dx = other_car.pos.0 - self.cars[i].pos.0;
+                                            let dy = other_car.pos.1 - self.cars[i].pos.1;
+                                            let distance = (dx * dx + dy * dy).sqrt();
+                                            
+                                            // If stopped car is close and yielding, priority car should proceed
+                                            if distance < 120.0 && other_car.is_yielding {
+                                                // Check if it's in the priority car's forward path
+                                                if let Some(target) = self.cars[i].path.get_current_target() {
+                                                    let car_dx = target.x - self.cars[i].pos.0;
+                                                    let car_dy = target.y - self.cars[i].pos.1;
+                                                    let car_dist = (car_dx * car_dx + car_dy * car_dy).sqrt();
+                                                    if car_dist > 0.1 {
+                                                        let car_dir = (car_dx / car_dist, car_dy / car_dist);
+                                                        let to_other = (dx / distance, dy / distance);
+                                                        let dot = car_dir.0 * to_other.0 + car_dir.1 * to_other.1;
+                                                        
+                                                        // If yielding car is ahead (dot > 0.3), priority car should proceed
+                                                        if dot > 0.3 {
+                                                            should_override_brake = true;
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    
+                                    if should_override_brake {
+                                        // Priority car should proceed - don't emergency brake, just slow down slightly
+                                        // This allows priority car to move past yielding cars
+                                        self.cars[i].speed_controller.v_target = self.cars[i].speed_controller.v_max * 0.7; // 70% speed
+                                        self.cars[i].speed_controller.update(dt);
+                                        
+                                        // Move the car at the reduced speed (similar to emergency brake movement)
+                                        if let Some(target) = self.cars[i].path.get_current_target() {
+                                            let dx = target.x - self.cars[i].pos.0;
+                                            let dy = target.y - self.cars[i].pos.1;
+                                            let distance = (dx * dx + dy * dy).sqrt();
+                                            
+                                            if distance > 5.0 {
+                                                let move_distance = self.cars[i].speed_controller.get_speed() * dt;
+                                                let move_ratio = (move_distance / distance).min(1.0);
+                                                
+                                                self.cars[i].pos.0 += dx * move_ratio;
+                                                self.cars[i].pos.1 += dy * move_ratio;
+                                            }
+                                        }
+                                        // Skip the rest of the update loop for this car (already moved)
+                                        continue;
+                                    } else {
+                                        // Normal emergency brake
+                                        self.cars[i].apply_emergency_brake(dt);
+                                    }
+                                } else {
+                                    // Normal emergency brake for non-priority cars
+                                    self.cars[i].apply_emergency_brake(dt);
+                                }
                             } else {
                                 // Layer 2: UNIVERSAL SAFE SPACING - applies to ALL cars at ALL times
                                 let mut spacing_applied = false;
                                 if !self.cars[i].is_in_intersection() {
+                                    // Recalculate count for spacing check (dynamic)
+                                    // OPTION 3: Count ALL cars (including hard-stopped) to prevent >4 cars
+                                    let current_count = self.cars.iter()
+                                        .filter(|car| {
+                                            car.active 
+                                                && car.is_in_intersection() 
+                                                && !car.has_passed_intersection
+                                        })
+                                        .count();
                                     // Apply spacing to ALL cars not in intersection (including those at spawn)
-                                    self.apply_safe_spacing(i, dt, cars_in_intersection.len());
+                                    self.apply_safe_spacing(i, dt, current_count);
                                     spacing_applied = true;
                                 }
                                 
@@ -332,18 +654,55 @@ impl<'a> CarManager<'a> {
                                         }
                                         // DO NOT MOVE HERE - RVO/DWA will handle movement
                                     } else {
-                                        // Outside intersection - update speed and move
+                                        // Outside intersection - check capacity before allowing entry
+                                        // OPTION 3: Count ALL cars (including hard-stopped) to prevent >4 cars
+                                        let current_count = self.cars.iter()
+                                            .filter(|car| {
+                                                car.active 
+                                                    && car.is_in_intersection() 
+                                                    && !car.has_passed_intersection
+                                            })
+                                            .count();
+                                        
+                                        // Check if this movement would take car into intersection
                                         if let Some((tx, ty)) = target_pos {
-                                            self.cars[i].speed_controller.update_with_yield(dt, warning_state);
-                                            let move_distance = self.cars[i].speed_controller.get_speed() * dt;
                                             let dx = tx - self.cars[i].pos.0;
                                             let dy = ty - self.cars[i].pos.1;
                                             let distance = (dx * dx + dy * dy).sqrt();
                                             
                                             if distance > 5.0 {
+                                                let move_distance = self.cars[i].speed_controller.get_speed() * dt;
                                                 let move_ratio = (move_distance / distance).min(1.0);
-                                                self.cars[i].pos.0 += dx * move_ratio;
-                                                self.cars[i].pos.1 += dy * move_ratio;
+                                                
+                                                let new_x = self.cars[i].pos.0 + dx * move_ratio;
+                                                let new_y = self.cars[i].pos.1 + dy * move_ratio;
+                                                
+                                                // Check if new position would be inside intersection
+                                                let intersection_min_x = 325.0;
+                                                let intersection_max_x = 675.0;
+                                                let intersection_min_y = 360.0;
+                                                let intersection_max_y = 700.0;
+                                                
+                                                let would_enter = new_x >= intersection_min_x && new_x <= intersection_max_x &&
+                                                    new_y >= intersection_min_y && new_y <= intersection_max_y;
+                                                
+                                                // Block entry if capacity would be exceeded (unless active priority car)
+                                                let is_active_priority = Some(self.cars[i].id) == self.active_priority_car;
+                                                if would_enter && current_count + cars_entered_this_frame >= self.intersection_capacity && !is_active_priority {
+                                                    // Would exceed capacity - stop before entering
+                                                    self.cars[i].speed_controller.v_target = 0.0;
+                                                    self.cars[i].speed_controller.update(dt);
+                                                } else {
+                                                    // Safe to move
+                                                    if would_enter {
+                                                        cars_entered_this_frame += 1;
+                                                    }
+                                                    self.cars[i].speed_controller.update_with_yield(dt, warning_state);
+                                                    let move_distance = self.cars[i].speed_controller.get_speed() * dt;
+                                                    let move_ratio = (move_distance / distance).min(1.0);
+                                                    self.cars[i].pos.0 += dx * move_ratio;
+                                                    self.cars[i].pos.1 += dy * move_ratio;
+                                                }
                                             }
                                         }
                                     }
@@ -351,6 +710,40 @@ impl<'a> CarManager<'a> {
                                 
                                 // Layer 4: RVO velocity for smooth avoidance (only inside intersection)
                                 if self.cars[i].is_in_intersection() {
+                                    // CRITICAL SAFETY CHECK: If this is a priority car, check if there are yielding cars too close
+                                    // This prevents collisions when priority car gets boost but yielding car is still in intersection
+                                    let is_priority_car = Some(self.cars[i].id) == self.active_priority_car;
+                                    let mut yielding_car_too_close = false;
+                                    
+                                    if is_priority_car {
+                                        for other_car in &self.cars {
+                                            if other_car.id == self.cars[i].id || !other_car.active {
+                                                continue;
+                                            }
+                                            if !other_car.is_in_intersection() || !other_car.is_yielding {
+                                                continue;
+                                            }
+                                            
+                                            let dx = other_car.pos.0 - self.cars[i].pos.0;
+                                            let dy = other_car.pos.1 - self.cars[i].pos.1;
+                                            let distance = (dx * dx + dy * dy).sqrt();
+                                            
+                                            // If yielding car is within 50px (collision radius is 30px), stop priority car
+                                            if distance < 50.0 {
+                                                yielding_car_too_close = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    
+                                    if yielding_car_too_close {
+                                        // Yielding car too close - stop priority car to prevent collision
+                                        self.cars[i].speed_controller.v_target = 0.0;
+                                        self.cars[i].speed_controller.update(dt);
+                                        // Don't apply RVO/DWA - car is stopped
+                                        continue;
+                                    }
+                                    
                                     // If car has priority and no yield, keep its speed target at max to avoid lingering slowdowns
                                     if !self.cars[i].is_yielding && matches!(self.cars[i].warning_state, WarningState::None) {
                                         self.cars[i].speed_controller.v_target = self.cars[i].speed_controller.v_max;
@@ -371,15 +764,49 @@ impl<'a> CarManager<'a> {
                                         let distance = (dx * dx + dy * dy).sqrt();
                                         
                                         if distance > 5.0 {
-                                            // Move based on current speed (which spacing logic set)
+                                            // Check capacity before allowing entry
+                                            // OPTION 3: Count ALL cars (including hard-stopped) to prevent >4 cars
+                                            let current_count = self.cars.iter()
+                                                .filter(|car| {
+                                                    car.active 
+                                                        && car.is_in_intersection() 
+                                                        && !car.has_passed_intersection
+                                                })
+                                                .count();
+                                            
                                             let move_distance = self.cars[i].speed_controller.get_speed() * dt;
                                             let move_ratio = (move_distance / distance).min(1.0);
-                                            self.cars[i].pos.0 += dx * move_ratio;
-                                            self.cars[i].pos.1 += dy * move_ratio;
                                             
-                                            // Track distance traveled
-                                            let distance_moved = move_ratio * distance;
-                                            self.cars[i].distance_traveled += distance_moved;
+                                            let new_x = self.cars[i].pos.0 + dx * move_ratio;
+                                            let new_y = self.cars[i].pos.1 + dy * move_ratio;
+                                            
+                                            // Check if new position would be inside intersection
+                                            let intersection_min_x = 325.0;
+                                            let intersection_max_x = 675.0;
+                                            let intersection_min_y = 360.0;
+                                            let intersection_max_y = 700.0;
+                                            
+                                            let would_enter = new_x >= intersection_min_x && new_x <= intersection_max_x &&
+                                                new_y >= intersection_min_y && new_y <= intersection_max_y;
+                                            
+                                            // Block entry if capacity would be exceeded (unless active priority car)
+                                            let is_active_priority = Some(self.cars[i].id) == self.active_priority_car;
+                                            if would_enter && current_count + cars_entered_this_frame >= self.intersection_capacity && !is_active_priority {
+                                                // Would exceed capacity - stop before entering
+                                                self.cars[i].speed_controller.v_target = 0.0;
+                                                self.cars[i].speed_controller.update(dt);
+                                            } else {
+                                                // Safe to move
+                                                if would_enter {
+                                                    cars_entered_this_frame += 1;
+                                                }
+                                                self.cars[i].pos.0 += dx * move_ratio;
+                                                self.cars[i].pos.1 += dy * move_ratio;
+                                                
+                                                // Track distance traveled
+                                                let distance_moved = move_ratio * distance;
+                                                self.cars[i].distance_traveled += distance_moved;
+                                            }
                                         } else {
                                             // Close to waypoint - advance to next
                                             if !self.cars[i].path.advance_to_next() {
@@ -389,13 +816,60 @@ impl<'a> CarManager<'a> {
                                     }
                                 } else {
                                     // Normal path following when no special conditions apply
+                                    // Check capacity before allowing entry
+                                    // OPTION 3: Count ALL cars (including hard-stopped) to prevent >4 cars
+                                    if !self.cars[i].is_in_intersection() {
+                                        let current_count = self.cars.iter()
+                                            .filter(|car| {
+                                                car.active 
+                                                    && car.is_in_intersection() 
+                                                    && !car.has_passed_intersection
+                                            })
+                                            .count();
+                                        
+                                        // Check if movement would enter intersection
+                                        if let Some(target) = self.cars[i].path.get_current_target() {
+                                            let dx = target.x - self.cars[i].pos.0;
+                                            let dy = target.y - self.cars[i].pos.1;
+                                            let distance = (dx * dx + dy * dy).sqrt();
+                                            
+                                            if distance > 5.0 {
+                                                let speed = self.cars[i].speed_controller.get_speed();
+                                                let move_distance = speed * dt;
+                                                let move_ratio = (move_distance / distance).min(1.0);
+                                                
+                                                let new_x = self.cars[i].pos.0 + dx * move_ratio;
+                                                let new_y = self.cars[i].pos.1 + dy * move_ratio;
+                                                
+                                                let intersection_min_x = 325.0;
+                                                let intersection_max_x = 675.0;
+                                                let intersection_min_y = 360.0;
+                                                let intersection_max_y = 700.0;
+                                                
+                                                let would_enter = new_x >= intersection_min_x && new_x <= intersection_max_x &&
+                                                    new_y >= intersection_min_y && new_y <= intersection_max_y;
+                                                
+                                                // Block entry if capacity would be exceeded (unless active priority car)
+                                                let is_active_priority = Some(self.cars[i].id) == self.active_priority_car;
+                                                if would_enter && current_count + cars_entered_this_frame >= self.intersection_capacity && !is_active_priority {
+                                                    // Would exceed capacity - stop before entering
+                                                    self.cars[i].speed_controller.v_target = 0.0;
+                                                    self.cars[i].speed_controller.update(dt);
+                                                    continue;
+                                                } else if would_enter {
+                                                    cars_entered_this_frame += 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    
                                     // Use the car's update method
-                                    let update_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    let _update_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                         self.cars[i].update(dt)
                                     }));
-                                    if update_result.is_err() {
-                                        println!("Car {} update failed, skipping", self.cars[i].id);
-                                    }
+                                    // if _update_result.is_err() {
+                                    //     println!("Car {} update failed, skipping", self.cars[i].id);
+                                    // }
                                 }
                             }  // end of else for emergency braking
                         }
@@ -494,12 +968,176 @@ impl<'a> CarManager<'a> {
             car.warning_state = WarningState::None;
         }
         
-        // Process each conflict
-        for (car1_id, car2_id) in conflicts {
+        // If no conflicts, all cars can proceed
+        if conflicts.is_empty() {
+            return;
+        }
+        
+        // Build conflict graph: find all cars involved in conflicts
+        let mut cars_in_conflicts: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        for (car1_id, car2_id) in &conflicts {
+            cars_in_conflicts.insert(*car1_id);
+            cars_in_conflicts.insert(*car2_id);
+        }
+        
+        // Find cars in intersection that are in conflicts
+        let mut conflicting_cars_in_intersection: Vec<(u32, u32)> = Vec::new(); // (car_id, priority)
+        for car_id in &cars_in_conflicts {
+            if let Some(car) = self.cars.iter().find(|c| c.id == *car_id && c.active) {
+                if car.is_in_intersection() {
+                    conflicting_cars_in_intersection.push((*car_id, car.priority));
+                }
+            }
+        }
+        
+        // println!("DEBUG: {} conflicts detected, {} cars in intersection conflicts", 
+        //     conflicts.len(), conflicting_cars_in_intersection.len());
+        // if !conflicting_cars_in_intersection.is_empty() {
+        //     println!("DEBUG: Conflicting cars in intersection: {:?}", 
+        //         conflicting_cars_in_intersection.iter().map(|(id, p)| format!("Car {} (p{})", id, p)).collect::<Vec<_>>());
+        // }
+        
+        // NEW SEQUENTIAL PRIORITY RESOLUTION: For cars in intersection
+        if !conflicting_cars_in_intersection.is_empty() {
+            // Check if currently active car has left intersection or is no longer in conflict
+            let mut active_car_still_valid = false;
+            if let Some(active_id) = self.active_priority_car {
+                if let Some(active_car) = self.cars.iter().find(|c| c.id == active_id && c.active) {
+                    // Check if active car is still in intersection and still in conflicts
+                    if active_car.is_in_intersection() && cars_in_conflicts.contains(&active_id) {
+                        // Also check if active car is still in the current conflicting set
+                        let still_in_current_conflicts = conflicting_cars_in_intersection.iter()
+                            .any(|(id, _)| *id == active_id);
+                        if still_in_current_conflicts {
+                            active_car_still_valid = true;
+                            // println!("DEBUG: Active car {} still valid (in intersection and conflicts)", active_id);
+                        } else {
+                            // println!("DEBUG: Active car {} no longer in current conflicts, re-evaluating", active_id);
+                        }
+                    } else {
+                        // println!("DEBUG: Active car {} left intersection or no longer in conflicts", active_id);
+                    }
+                } else {
+                    // println!("DEBUG: Active car {} no longer exists, re-evaluating", active_id);
+                }
+            } else {
+                // println!("DEBUG: No active car set, selecting new one");
+            }
+            
+            // If no active car or active car has left, find next highest priority car with clear path
+            if !active_car_still_valid {
+                // Sort by priority (lower number = higher priority)
+                conflicting_cars_in_intersection.sort_by_key(|(_, priority)| *priority);
+                
+                // Find the highest priority car (lowest priority number) that has a clear path
+                let mut selected_car_id = None;
+                for (car_id, _priority) in &conflicting_cars_in_intersection {
+                    if let Some(_car) = self.cars.iter().find(|c| c.id == *car_id && c.active) {
+                        // Check if car has a clear path (simple check: not blocked by other conflicting cars)
+                        let has_clear_path = self.has_clear_path_to_exit(*car_id, &conflicting_cars_in_intersection);
+                        if has_clear_path {
+                            selected_car_id = Some(*car_id);
+                            break;
+                        }
+                    }
+                }
+                
+                // CRITICAL FIX: If no car was selected (all are blocked), force select the highest priority car
+                // This prevents deadlock where all cars are yielding and none can proceed
+                // The priority car will still be checked for yielding cars in is_priority_path_clear
+                if selected_car_id.is_none() && !conflicting_cars_in_intersection.is_empty() {
+                    // Select the highest priority car (first in sorted list)
+                    selected_car_id = Some(conflicting_cars_in_intersection[0].0);
+                    println!("PRIORITY FALLBACK: No clear path found, forcing selection of highest priority car {}", selected_car_id.unwrap());
+                }
+                
+                // Set the selected car as active
+                self.active_priority_car = selected_car_id;
+                
+                if let Some(active_id) = self.active_priority_car {
+                    println!("PRIORITY RESOLUTION: Car {} (priority {}) selected to proceed", 
+                        active_id, 
+                        self.cars.iter().find(|c| c.id == active_id).map(|c| c.priority).unwrap_or(0));
+                    
+                    // Check if the priority car's path is clear and apply 30% speed boost
+                    self.apply_priority_speed_boost(active_id);
+                }
+            }
+            
+            // Set yielding status: only active car proceeds, all others yield
+            // BUT: Don't set cars to yielding if they were just cleared by priority clearance
+            // (This prevents cleared cars from being immediately re-set to yielding)
+            // First pass: Check path clear status for priority car
+            let priority_path_clear = if let Some(priority_id) = self.active_priority_car {
+                self.is_priority_path_clear(priority_id)
+            } else {
+                false
+            };
+            
+            // Second pass: Apply yielding status and speed boost
+            for (car_id, _priority) in &conflicting_cars_in_intersection {
+                if let Some(car) = self.cars.iter_mut().find(|c| c.id == *car_id) {
+                    if Some(*car_id) == self.active_priority_car {
+                        // Active car: proceed (not yielding)
+                        car.is_yielding = false;
+                        car.warning_state = WarningState::None;
+                        car.conflict_distance = f32::INFINITY; // CRITICAL: Clear conflict distance when becoming priority
+                        
+                        // Apply priority speed boost if path is clear
+                        if priority_path_clear {
+                            if !car.has_priority_boost {
+                                car.has_priority_boost = true;
+                                car.speed_controller.v_max = 130.0; // 30% boost (100 * 1.3)
+                                car.speed_controller.v_target = 130.0;
+                                println!("PRIORITY BOOST: Car {} granted 30% speed boost (v_max: 130.0, path clear)", car_id);
+                            }
+                        } else {
+                            // Path not clear - remove boost if active
+                            if car.has_priority_boost {
+                                car.has_priority_boost = false;
+                                car.speed_controller.v_max = 100.0;
+                                car.speed_controller.v_target = car.speed_controller.v_target.min(100.0);
+                                println!("PRIORITY BOOST REMOVED: Car {} lost boost (path blocked)", car_id);
+                            }
+                        }
+                        
+                        // println!("DEBUG: Car {} set to PROCEED (active priority car, cleared conflict_distance)", car_id);
+                    } else {
+                        // Other cars: must yield
+                        // CRITICAL FIX: If a car is in conflicting_cars_in_intersection, it's actively in conflict
+                        // and MUST hard stop, regardless of whether it was previously cleared
+                        // The gentle yield should only apply to cars that are NOT in the conflict list
+                        // (i.e., they were cleared and are no longer in conflict)
+                        let _car_speed = car.speed_controller.get_speed();
+                        let _is_moving = _car_speed > 5.0;
+                        
+                        // Since this car is in conflicting_cars_in_intersection, it's in conflict - MUST hard stop
+                        car.is_yielding = true;
+                        car.warning_state = WarningState::Red; // Hard stop
+                        // if _is_moving {
+                        //     println!("DEBUG: Car {} set to YIELD (HARD STOP, in conflict with priority car, speed: {:.1})", car_id, car_speed);
+                        // } else {
+                        //     println!("DEBUG: Car {} set to YIELD (waiting for priority car)", car_id);
+                        // }
+                    }
+                }
+            }
+            
+            // CRITICAL: Return early to prevent old conflict resolution from overriding
+            return;
+        }
+        
+        // If no conflicting cars in intersection, use old method for cars approaching
+        if conflicting_cars_in_intersection.is_empty() {
+            // Process each conflict for approaching cars
+            for (car1_id, car2_id) in conflicts {
             if let (Some(car1), Some(car2)) = (
                 self.cars.iter().find(|c| c.id == car1_id),
                 self.cars.iter().find(|c| c.id == car2_id)
             ) {
+                // Calculate conflict point between the two paths
+                let conflict_point = self.radar_system.calculate_conflict_point(car1, car2);
+                
                 // Create detected cars for priority calculation
                 // Calculate dynamic arrival time based on current speed and distance
                 let arrival_time1 = self.calculate_arrival_time(car1);
@@ -525,28 +1163,42 @@ impl<'a> CarManager<'a> {
                 
                 let (priority1, priority2) = self.radar_system.calculate_priority(&detected_car1, &detected_car2);
                 
-                // Set yielding status and warning states based on priority and distance
+                // Safety margin: lower priority cars should stop this distance before conflict point
+                let safety_margin = 80.0; // Stop 80px before conflict point
+                
+                // Set yielding status and warning states based on priority and distance to conflict point
                 if let Some(car1) = self.cars.iter_mut().find(|c| c.id == car1_id) {
                     if priority1 == Priority::Low {
                         car1.is_yielding = true;
-                        let distance = self.radar_system.calculate_distance_to_conflict(car1.pos);
-                        car1.conflict_distance = distance;
+                        
+                        // Calculate distance to conflict point (with safety margin)
+                        let distance_to_conflict = if let Some(conflict_pt) = conflict_point {
+                            let dist = self.radar_system.calculate_distance_to_conflict_point(car1, conflict_pt);
+                            // Subtract safety margin so car stops before conflict point
+                            (dist - safety_margin).max(0.0)
+                        } else {
+                            // Fallback: use distance to intersection boundary
+                            self.radar_system.calculate_distance_to_conflict(car1.pos)
+                        };
+                        
+                        car1.conflict_distance = distance_to_conflict;
                         
                         // Outside intersection: only gentle pre-brake (Green). Inside: allow strong slow (Red).
                         let inside = self.radar_system.is_in_intersection(car1.pos);
                         if inside {
-                            if distance <= 100.0 {
+                            if distance_to_conflict <= 100.0 {
                                 car1.warning_state = WarningState::Red;
-                            } else if distance <= 200.0 {
+                            } else if distance_to_conflict <= 200.0 {
                                 car1.warning_state = WarningState::Green;
                             }
                         } else {
-                            if distance <= 200.0 {
+                            if distance_to_conflict <= 200.0 {
                                 car1.warning_state = WarningState::Green;
                             }
                         }
                         
-                        println!("Car {} is yielding, distance: {:.1}px, warning: {:?}", car1.id, distance, car1.warning_state);
+                        // println!("Car {} is yielding, distance to conflict: {:.1}px (safety margin: {:.1}px), warning: {:?}", 
+                        //     car1.id, distance_to_conflict, safety_margin, car1.warning_state);
                     } else {
                         // High-priority car: outside intersection may gently slow if extremely close,
                         // but inside intersection it should proceed at normal speed.
@@ -565,24 +1217,35 @@ impl<'a> CarManager<'a> {
                 if let Some(car2) = self.cars.iter_mut().find(|c| c.id == car2_id) {
                     if priority2 == Priority::Low {
                         car2.is_yielding = true;
-                        let distance = self.radar_system.calculate_distance_to_conflict(car2.pos);
-                        car2.conflict_distance = distance;
+                        
+                        // Calculate distance to conflict point (with safety margin)
+                        let distance_to_conflict = if let Some(conflict_pt) = conflict_point {
+                            let dist = self.radar_system.calculate_distance_to_conflict_point(car2, conflict_pt);
+                            // Subtract safety margin so car stops before conflict point
+                            (dist - safety_margin).max(0.0)
+                        } else {
+                            // Fallback: use distance to intersection boundary
+                            self.radar_system.calculate_distance_to_conflict(car2.pos)
+                        };
+                        
+                        car2.conflict_distance = distance_to_conflict;
                         
                         // Outside intersection: only gentle pre-brake (Green). Inside: allow strong slow (Red).
                         let inside = self.radar_system.is_in_intersection(car2.pos);
                         if inside {
-                            if distance <= 100.0 {
+                            if distance_to_conflict <= 100.0 {
                                 car2.warning_state = WarningState::Red;
-                            } else if distance <= 200.0 {
+                            } else if distance_to_conflict <= 200.0 {
                                 car2.warning_state = WarningState::Green;
                             }
                         } else {
-                            if distance <= 200.0 {
+                            if distance_to_conflict <= 200.0 {
                                 car2.warning_state = WarningState::Green;
                             }
                         }
                         
-                        println!("Car {} is yielding, distance: {:.1}px, warning: {:?}", car2.id, distance, car2.warning_state);
+                        // println!("Car {} is yielding, distance to conflict: {:.1}px (safety margin: {:.1}px), warning: {:?}", 
+                        //     car2.id, distance_to_conflict, safety_margin, car2.warning_state);
                     } else {
                         // High-priority car: outside intersection may gently slow if extremely close,
                         // but inside intersection it should proceed at normal speed.
@@ -598,7 +1261,59 @@ impl<'a> CarManager<'a> {
                     }
                 }
             }
+            }
         }
+    }
+    
+    // Check if a car has a clear path to exit the intersection
+    fn has_clear_path_to_exit(&self, car_id: u32, conflicting_cars: &[(u32, u32)]) -> bool {
+        if let Some(car) = self.cars.iter().find(|c| c.id == car_id && c.active) {
+            // Simple check: car is not blocked by other conflicting cars that are ahead
+            // For now, assume all cars have a clear path if they're not stopped
+            // (This is a simplified check - can be enhanced later)
+            let car_speed = car.speed_controller.get_speed();
+            
+            // If car is moving, it likely has a path
+            if car_speed > 1.0 {
+                return true;
+            }
+            
+            // If car is stopped, check if it's blocked by other conflicting cars
+            for (other_id, _) in conflicting_cars {
+                if *other_id == car_id {
+                    continue;
+                }
+                if let Some(other_car) = self.cars.iter().find(|c| c.id == *other_id && c.active) {
+                    // Check if other car is ahead and blocking
+                    let dx = other_car.pos.0 - car.pos.0;
+                    let dy = other_car.pos.1 - car.pos.1;
+                    let distance = (dx * dx + dy * dy).sqrt();
+                    
+                    // If other car is very close and ahead, might be blocking
+                    if distance < 50.0 {
+                        // Check direction
+                        if let Some(target) = car.path.get_current_target() {
+                            let car_dx = target.x - car.pos.0;
+                            let car_dy = target.y - car.pos.1;
+                            let car_dist = (car_dx * car_dx + car_dy * car_dy).sqrt();
+                            if car_dist > 0.1 {
+                                let car_dir = (car_dx / car_dist, car_dy / car_dist);
+                                let to_other = (dx / distance, dy / distance);
+                                let dot = car_dir.0 * to_other.0 + car_dir.1 * to_other.1;
+                                // If other car is ahead (dot > 0.5) and very close, it might be blocking
+                                if dot > 0.5 {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            
+            // Default: assume clear path
+            return true;
+        }
+        false
     }
     
     pub fn toggle_hitboxes(&mut self) {
@@ -708,7 +1423,64 @@ impl<'a> CarManager<'a> {
             return;
         }
         
-        // RULE 1: Check if intersection is full OR not car's turn to enter
+        // RULE 1: Check if car is yielding
+        // CRITICAL: Stop yielding cars BEFORE they reach the conflict point or if already in intersection
+        if car.is_yielding {
+            // Case 1: Car is approaching intersection and has conflict_distance set
+            if car.conflict_distance < f32::INFINITY && car.conflict_distance > 0.0 {
+                // conflict_distance is the distance to conflict point (with safety margin already subtracted)
+                // We need to check if car is within that distance. Since conflict point is inside intersection,
+                // we approximate by checking if car is close to intersection boundary and within conflict_distance
+                let distance_to_intersection = self.radar_system.calculate_distance_to_conflict(car.pos);
+                
+                // Stop if we're within conflict_distance of where we should stop
+                // Add small threshold to account for movement this frame
+                let stop_threshold = 30.0;
+                if distance_to_intersection <= car.conflict_distance + stop_threshold {
+                    let car = &mut self.cars[car_index];
+                    // if car.speed_controller.v_target > 0.0 {
+                    //     println!("CONFLICT POINT STOP: Car {} stopping before conflict point (distance to intersection: {:.1}px, conflict_distance: {:.1}px)", 
+                    //         car.id, distance_to_intersection, car.conflict_distance);
+                    // }
+                    car.speed_controller.v_target = 0.0;
+                    car.speed_controller.update(dt);
+                    return;
+                }
+            }
+            
+            // Case 2: Car is approaching intersection and will yield (no conflict_distance set yet)
+            // Stop before entering to avoid reaching conflict point
+            let is_approaching = self.is_approaching_intersection(car);
+            if is_approaching && !car.is_in_intersection() {
+                let distance_to_intersection = self.radar_system.calculate_distance_to_conflict(car.pos);
+                // Stop when close to intersection boundary (safety margin)
+                let stop_distance = 50.0; // Stop 50px before intersection
+                if distance_to_intersection <= stop_distance {
+                    let car = &mut self.cars[car_index];
+                    // if car.speed_controller.v_target > 0.0 {
+                    //     println!("YIELDING STOP (APPROACHING): Car {} stopping before intersection (distance: {:.1}px, yielding to priority car)", 
+                    //         car.id, distance_to_intersection);
+                    // }
+                    car.speed_controller.v_target = 0.0;
+                    car.speed_controller.update(dt);
+                    return;
+                }
+            }
+            
+            // Case 3: Car is already inside intersection and yielding (conflict_distance not set)
+            // Stop immediately to avoid reaching conflict point
+            if car.is_in_intersection() {
+                let car = &mut self.cars[car_index];
+                // if car.speed_controller.v_target > 0.0 {
+                //     println!("YIELDING STOP: Car {} stopping inside intersection (yielding to priority car)", car.id);
+                // }
+                car.speed_controller.v_target = 0.0;
+                car.speed_controller.update(dt);
+                return;
+            }
+        }
+        
+        // RULE 2: Check if intersection is full OR not car's turn to enter
         // If so, stop at intersection boundary (when approaching)
         let is_approaching = self.is_approaching_intersection(car);
         let intersection_full = cars_in_intersection_count >= self.intersection_capacity;
@@ -717,10 +1489,10 @@ impl<'a> CarManager<'a> {
         if is_approaching && (intersection_full || is_yielding) {
             // Stop at intersection boundary
             let car = &mut self.cars[car_index];
-            if car.speed_controller.v_target > 0.0 {
-                println!("INTERSECTION STOP: Car {} stopping at intersection (full: {}, yielding: {})", 
-                    car.id, intersection_full, is_yielding);
-            }
+            // if car.speed_controller.v_target > 0.0 {
+            //     println!("INTERSECTION STOP: Car {} stopping at intersection (full: {}, yielding: {})", 
+            //         car.id, intersection_full, is_yielding);
+            // }
             car.speed_controller.v_target = 0.0;
             car.speed_controller.update(dt);
             return;
@@ -760,10 +1532,10 @@ impl<'a> CarManager<'a> {
         
         if stopped_car_ahead && min_distance_to_stopped_car <= safe_following_distance {
             // STOPPED car ahead in same lane - stop at safe distance
-            if car.speed_controller.v_target > 0.0 {
-                println!("SPACING STOP: Car {} stopping for stopped car ahead (distance: {:.1}px, safe: {:.1}px)", 
-                    car.id, min_distance_to_stopped_car, safe_following_distance);
-            }
+            // if car.speed_controller.v_target > 0.0 {
+            //     println!("SPACING STOP: Car {} stopping for stopped car ahead (distance: {:.1}px, safe: {:.1}px)", 
+            //         car.id, min_distance_to_stopped_car, safe_following_distance);
+            // }
             car.speed_controller.v_target = 0.0;
             car.speed_controller.update(dt);
             
@@ -775,8 +1547,30 @@ impl<'a> CarManager<'a> {
         }
     }
     
-    // Check if two cars are in the same lane (same direction AND laterally close)
+    // Check if two cars are in the same lane (same path AND same direction AND laterally close)
     fn are_cars_aligned(&self, car1: &Car, car2: &Car) -> bool {
+        // CRITICAL FIX: First check if cars are on the same path (same lane)
+        // Compare waypoints to determine if they're on the same path
+        let waypoints1 = car1.path.waypoints();
+        let waypoints2 = car2.path.waypoints();
+        
+        // If different number of waypoints, definitely different paths
+        if waypoints1.len() != waypoints2.len() {
+            return false;
+        }
+        
+        // Check if all waypoints match (with small tolerance for floating point)
+        let waypoint_tolerance = 1.0; // 1px tolerance
+        for (w1, w2) in waypoints1.iter().zip(waypoints2.iter()) {
+            let dx = (w1.x - w2.x).abs();
+            let dy = (w1.y - w2.y).abs();
+            if dx > waypoint_tolerance || dy > waypoint_tolerance {
+                // Different paths - not in same lane
+                return false;
+            }
+        }
+        
+        // Cars are on the same path - now check direction and lateral alignment
         if let (Some(target1), Some(target2)) = (car1.path.get_current_target(), car2.path.get_current_target()) {
             let dx1 = target1.x - car1.pos.0;
             let dy1 = target1.y - car1.pos.1;
@@ -868,6 +1662,127 @@ impl<'a> CarManager<'a> {
         // Convert to a comparable arrival time value
         // Smaller values mean arriving sooner
         time_to_arrive
+    }
+    
+    // Check if the priority car's path is clear (no slow/stopped cars ahead)
+    fn is_priority_path_clear(&self, priority_car_id: u32) -> bool {
+        let priority_car = match self.cars.iter().find(|c| c.id == priority_car_id) {
+            Some(car) => car,
+            None => return false,
+        };
+        
+        // Get priority car's direction first (needed for path checks)
+        let priority_dir = if let Some(target) = priority_car.path.get_current_target() {
+            let dx = target.x - priority_car.pos.0;
+            let dy = target.y - priority_car.pos.1;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > 0.1 {
+                (dx / dist, dy / dist)
+            } else {
+                return true; // At target, path is clear
+            }
+        } else {
+            return true; // No target, path is clear
+        };
+        
+        // CRITICAL FIX: Check if there are yielding cars in the intersection that are actually
+        // in the priority car's path (not just nearby on crossing paths)
+        // This prevents priority car from moving when yielding cars are in collision path
+        for other_car in &self.cars {
+            if other_car.id == priority_car_id || !other_car.active {
+                continue;
+            }
+            
+            // Only check cars that are in intersection and yielding
+            if !other_car.is_in_intersection() || !other_car.is_yielding {
+                continue;
+            }
+            
+            // Calculate distance to yielding car
+            let dx = other_car.pos.0 - priority_car.pos.0;
+            let dy = other_car.pos.1 - priority_car.pos.1;
+            let distance = (dx * dx + dy * dy).sqrt();
+            
+            // Only block if yielding car is very close (within 40px) AND in the path
+            // This prevents blocking priority car when yielding car is on a crossing path that won't collide
+            if distance < 40.0 {
+                // Check if yielding car is in the priority car's forward path
+                let to_yielding = (dx / distance, dy / distance);
+                let dot = priority_dir.0 * to_yielding.0 + priority_dir.1 * to_yielding.1;
+                
+                // If yielding car is ahead (dot > 0.3 means within ~72 degrees), it's in the path
+                if dot > 0.3 {
+                    return false; // Yielding car in path - path not clear
+                }
+            }
+        }
+        
+        // Check all other cars to see if any are blocking the path
+        for other_car in &self.cars {
+            if other_car.id == priority_car_id || !other_car.active {
+                continue;
+            }
+            
+            // Calculate distance and direction to other car
+            let dx = other_car.pos.0 - priority_car.pos.0;
+            let dy = other_car.pos.1 - priority_car.pos.1;
+            let distance = (dx * dx + dy * dy).sqrt();
+            
+            if distance < 0.1 {
+                continue; // Same position
+            }
+            
+            // Check if other car is ahead in the priority car's path
+            let to_other = (dx / distance, dy / distance);
+            let dot = priority_dir.0 * to_other.0 + priority_dir.1 * to_other.1;
+            
+            // If other car is ahead (dot > 0.5 means within ~60 degrees) and close (within 150px)
+            if dot > 0.5 && distance < 150.0 {
+                // Check if other car is slow or stopped
+                let other_speed = other_car.speed_controller.get_speed();
+                if other_speed < 50.0 { // Car moving slower than 50% of normal speed
+                    return false; // Path is blocked by slow/stopped car
+                }
+            }
+        }
+        
+        true // Path is clear
+    }
+    
+    // Apply priority speed boost to the active priority car
+    fn apply_priority_speed_boost(&mut self, priority_car_id: u32) {
+        // First check if car is in intersection (without mutable borrow)
+        let is_in_intersection = self.cars.iter()
+            .find(|c| c.id == priority_car_id)
+            .map(|c| c.is_in_intersection())
+            .unwrap_or(false);
+        
+        if !is_in_intersection {
+            return;
+        }
+        
+        // Check if path is clear
+        let path_clear = self.is_priority_path_clear(priority_car_id);
+        
+        // Now apply boost with mutable borrow
+        if let Some(car) = self.cars.iter_mut().find(|c| c.id == priority_car_id) {
+            if path_clear {
+                if !car.has_priority_boost {
+                    car.has_priority_boost = true;
+                    car.speed_controller.v_max = 130.0; // 30% boost (100 * 1.3)
+                    car.speed_controller.v_target = 130.0;
+                    println!("PRIORITY BOOST: Car {} granted 30% speed boost (v_max: 130.0, path clear)", priority_car_id);
+                }
+            } else {
+                // Path not clear - remove boost if active
+                if car.has_priority_boost {
+                    car.has_priority_boost = false;
+                    car.speed_controller.v_max = 100.0;
+                    car.speed_controller.v_target = car.speed_controller.v_target.min(100.0);
+                    println!("PRIORITY BOOST REMOVED: Car {} lost boost (path blocked)", priority_car_id);
+                }
+            }
+        }
     }
 }
 

@@ -53,8 +53,8 @@ impl SpeedController {
     pub fn update_with_yield(&mut self, dt: f32, warning_state: WarningState) {
         match warning_state {
             WarningState::Red => {
-                // Red warning: slowest speed or stop
-                self.v_target = 20.0; // strong slow when inside intersection
+                // Red warning: STOP COMPLETELY - car is yielding in conflict
+                self.v_target = 0.0; // Complete stop when yielding
             }
             WarningState::Green => {
                 // Green warning: slow speed

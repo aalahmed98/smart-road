@@ -30,11 +30,13 @@ pub struct Car {
     pub emergency_brake_active: bool,
     pub time_to_collision: f32,
     pub emergency_brake_threshold: f32,
+    pub is_stopped_car_ahead: bool, // Track if emergency brake is for a stopped car
     pub priority: u32,
     pub dynamic_window: DynamicWindow,
     pub best_speed_candidate: Option<SpeedCandidate>, // Best speed found by DWA
     pub has_passed_intersection: bool, // True if car has completely passed through the intersection
     pub distance_traveled: f32, // Track total distance traveled to detect stuck cars
+    pub has_priority_boost: bool, // True if car is active priority with clear path (30% speed boost)
 }
 
 impl Car {
@@ -63,22 +65,24 @@ impl Car {
             emergency_brake_active: false,
             time_to_collision: f32::INFINITY,
             emergency_brake_threshold: 1.0,
+            is_stopped_car_ahead: false,
             priority: id,
             dynamic_window: DynamicWindow::new(),
             best_speed_candidate: None,
             has_passed_intersection: false,
             distance_traveled: 0.0,
+            has_priority_boost: false,
         }
     }
     
     pub fn update(&mut self, dt: f32) {
         if !self.active || self.path.is_complete() {
-            if !self.active {
-                println!("DEBUG Car {}: Not active", self.id);
-            }
-            if self.path.is_complete() {
-                println!("DEBUG Car {}: Path complete", self.id);
-            }
+            // if !self.active {
+            //     println!("DEBUG Car {}: Not active", self.id);
+            // }
+            // if self.path.is_complete() {
+            //     println!("DEBUG Car {}: Path complete", self.id);
+            // }
             return;
         }
         
@@ -87,14 +91,14 @@ impl Car {
             let dy = target.y - self.pos.1;
             let distance = (dx * dx + dy * dy).sqrt();
             
-            static mut DEBUG_COUNTER: u32 = 0;
-            unsafe {
-                DEBUG_COUNTER += 1;
-                if DEBUG_COUNTER % 300 == 0 {
-                    println!("DEBUG Car {}: update() called - pos=({:.1}, {:.1}), target=({:.1}, {:.1}), dist={:.1}, speed={:.1}",
-                        self.id, self.pos.0, self.pos.1, target.x, target.y, distance, self.speed_controller.get_speed());
-                }
-            }
+            // static mut DEBUG_COUNTER: u32 = 0;
+            // unsafe {
+            //     DEBUG_COUNTER += 1;
+            //     if DEBUG_COUNTER % 300 == 0 {
+            //         println!("DEBUG Car {}: update() called - pos=({:.1}, {:.1}), target=({:.1}, {:.1}), dist={:.1}, speed={:.1}",
+            //             self.id, self.pos.0, self.pos.1, target.x, target.y, distance, self.speed_controller.get_speed());
+            //     }
+            // }
             
             if distance < 5.0 { // Close enough to waypoint
                 if !self.path.advance_to_next() {
@@ -402,8 +406,9 @@ impl Car {
     }
 
     // Calculate time to collision with nearest car (with priority consideration)
-    pub fn calculate_time_to_collision_with_priority(&self, other_cars: &[(u32, (f32, f32), f32, u32)]) -> f32 {
+    pub fn calculate_time_to_collision_with_priority(&mut self, other_cars: &[(u32, (f32, f32), f32, u32)]) -> f32 {
         let mut min_time = f32::INFINITY;
+        self.is_stopped_car_ahead = false; // Reset the flag
         
         // Get my direction vector from current position to next target
         let my_direction = if let Some(target) = self.path.get_current_target() {
@@ -436,7 +441,8 @@ impl Car {
                         let dot = my_direction.0 * to_other.0 + my_direction.1 * to_other.1;
                         
                         // CRITICAL FIX: Always brake for STOPPED cars in your path (prevents collisions with stopped cars)
-                        let stopped_car_ahead = other_speed < 1.0 && distance < 80.0 && dot > 0.3;
+                        // Increased detection range for stopped cars to 120px (was 80px)
+                        let stopped_car_ahead = other_speed < 1.0 && distance < 120.0 && dot > 0.3;
                         
                         // Only consider collision if heading somewhat toward each other (dot > 0.5 means < 60 degrees)
                         if dot > 0.5 || stopped_car_ahead {
@@ -460,12 +466,17 @@ impl Car {
                                     // We should brake for this car
                                     min_time = min_time.min(time_to_collision);
                                     
-                                    // Debug: Print TTC calculation for nearby cars
-                                    if distance < 60.0 && time_to_collision < 2.0 {
-                                        let reason = if stopped_car_ahead { "STOPPED CAR" } else { "priority" };
-                                        println!("Car {} yields to Car {} ({}) - Distance={:.1}, TTC={:.2}s", 
-                                            self.id, other_id, reason, distance, time_to_collision);
+                                    // Track if this is for a stopped car
+                                    if stopped_car_ahead {
+                                        self.is_stopped_car_ahead = true;
                                     }
+                                    
+                                    // Debug: Print TTC calculation for nearby cars
+                                    // if distance < 60.0 && time_to_collision < 2.0 {
+                                    //     let reason = if stopped_car_ahead { "STOPPED CAR" } else { "priority" };
+                                    //     println!("Car {} yields to Car {} ({}) - Distance={:.1}, TTC={:.2}s", 
+                                    //         self.id, other_id, reason, distance, time_to_collision);
+                                    // }
                                 }
                                 // If we have higher priority and car is moving, don't brake
                             }
@@ -502,8 +513,15 @@ impl Car {
 
 
     pub fn apply_emergency_brake(&mut self, dt: f32) {
-        // Set target speed to very low
-        self.speed_controller.v_target = 10.0;
+        // CRITICAL FIX: Stop completely if a stopped car is ahead, otherwise slow to 10.0
+        if self.is_stopped_car_ahead {
+            // Stopped car ahead - MUST stop completely to avoid collision
+            self.speed_controller.v_target = 0.0;
+            println!("EMERGENCY STOP: Car {} stopping completely for stopped car ahead", self.id);
+        } else {
+            // Moving car ahead - slow down significantly
+            self.speed_controller.v_target = 10.0;
+        }
         self.speed_controller.update(dt);
         
         // Move at the emergency brake speed
