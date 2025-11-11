@@ -28,7 +28,7 @@ fn main() -> Result<(), String> {
     // Load textures
     let texture_creator = canvas.texture_creator();
     let bg_texture = texture_creator.load_texture("assets/road-layout.png")?;
-    let car_texture = texture_creator.load_texture("assets/car.jpg")?;
+    let car_texture = texture_creator.load_texture("assets/car.png")?;
     
     // Create car manager
     let mut car_manager = CarManager::new(&car_texture);
@@ -59,7 +59,6 @@ fn main() -> Result<(), String> {
                         Keycode::R => car_manager.spawn_car_random(),
                         Keycode::G => show_grid = !show_grid,
                         Keycode::H => car_manager.toggle_hitboxes(),
-                        Keycode::D => car_manager.toggle_dwa_debug(),
                         _ => {}
                     }
                 }
@@ -79,9 +78,7 @@ fn main() -> Result<(), String> {
         canvas.copy(&bg_texture, None, None)?;
         car_manager.render_all(&mut canvas)?;
         car_manager.draw_collision_indicators(&mut canvas)?;
-        car_manager.draw_intersection_markers(&mut canvas)?;
         
-        // Draw grid overlay if enabled
         if show_grid {
             draw_grid(&mut canvas)?;
         }

@@ -24,11 +24,6 @@ impl Hitbox {
         Self::new(pos, CAR_WIDTH, CAR_HEIGHT, rotation)
     }
     
-    pub fn from_car_vision(pos: (f32, f32), rotation: f32) -> Self {
-        // 50% bigger hitbox for vision/prediction
-        Self::new(pos, CAR_WIDTH * 2.5, CAR_HEIGHT * 2.5, rotation)
-    }
-    
     pub fn from_car_radar(pos: (f32, f32), rotation: f32) -> Self {
         // Radar hitbox: 1.5x width, 2x height (outside intersection)
         Self::new(pos, CAR_WIDTH * 1.5, CAR_HEIGHT * 2.0, rotation)

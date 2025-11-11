@@ -9,5 +9,10 @@
 - Radar scans intersection for active cars
 - SAT algorithm predicts future collisions
 - Priority system determines who yields
-- Speed controller gradually slows yielding cars
+- Predictive speed adjustments (high priority speeds up, low priority slows down to avoid future conflicts)
+- Emergency conflict resolution (resolves deadlocks when both cars are stopped)
+- Emergency braking (applies when time-to-collision < 1.0s)
+- Speed controller gradually slows yielding cars based on warning state
+- RVO (Reciprocal Velocity Obstacles) handles smooth avoidance inside intersection
+- DWA (Dynamic Window Approach) optimizes speed selection
 - Visual feedback shows car status

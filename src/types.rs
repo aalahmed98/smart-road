@@ -14,25 +14,6 @@ pub enum Direction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum SpeedState {
-    Stop,
-    Slow,
-    Cruise,
-    Fast,
-}
-
-impl SpeedState {
-    pub fn target_speed(&self) -> f32 {
-        match self {
-            SpeedState::Stop => 0.0,
-            SpeedState::Slow => 80.0,
-            SpeedState::Cruise => 130.0,
-            SpeedState::Fast => 180.0,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WarningState {
     None,
     Green,  // 200px away
@@ -56,7 +37,6 @@ pub enum PathType {
 #[derive(PartialEq)]
 pub enum Priority {
     High,    // Right turn or first to arrive
-    Medium,  // Straight through
     Low,     // Left turn or later arrival
 }
 

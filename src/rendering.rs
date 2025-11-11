@@ -216,32 +216,6 @@ impl<'a> CarManager<'a> {
                     Color::RGBA(0, 0, 255, 80)  // Blue for normal radar
                 };
                 self.draw_rotated_rectangle(canvas, &radar_hitbox, radar_color)?;
-                
-                // Draw DWA speed candidate
-                if self.show_dwa_debug {
-                    if let Some(ref candidate) = car.best_speed_candidate {
-                        // Draw speed indicator
-                        let speed_scale = 0.02;
-                        let radius = (candidate.speed * speed_scale).max(2.0).min(8.0);
-                        
-                        // Color based on score
-                        let score_color = if candidate.score > 0.8 {
-                            Color::RGBA(0, 255, 0, 200)
-                        } else if candidate.score > 0.5 {
-                            Color::RGBA(255, 255, 0, 200)
-                        } else {
-                            Color::RGBA(255, 0, 0, 200)
-                        };
-                        
-                        // Draw speed indicator circle
-                        canvas.set_draw_color(score_color);
-                        self.draw_filled_circle(canvas, 
-                            car.pos.0 as i32, 
-                            car.pos.1 as i32, 
-                            radius as i32
-                        )?;
-                    }
-                }
             }
         }
         Ok(())
@@ -266,49 +240,6 @@ impl<'a> CarManager<'a> {
             )?;
         }
         
-        Ok(())
-    }
-    
-    pub fn draw_intersection_markers(&self, canvas: &mut Canvas<Window>) -> Result<(), String> {
-        // Draw red dots to mark intersection area corners
-        canvas.set_draw_color(Color::RGBA(255, 0, 0, 255));
-        
-        let (x_min, y_min, x_max, y_max) = self.radar_system.intersection_bounds;
-        self.draw_red_dot(canvas, x_min, y_min)?;
-        self.draw_red_dot(canvas, x_max, y_min)?;
-        self.draw_red_dot(canvas, x_min, y_max)?;
-        self.draw_red_dot(canvas, x_max, y_max)?;
-        
-        Ok(())
-    }
-    
-    fn draw_red_dot(&self, canvas: &mut Canvas<Window>, x: f32, y: f32) -> Result<(), String> {
-        // Flip y-coordinate for rendering
-        let flipped_y = 1000.0 - y;
-        
-        // Draw a bigger circle around the point to make it more visible
-        for i in -10..=10 {
-            for j in -10..=10 {
-                if i*i + j*j <= 100 {
-                    canvas.draw_point(sdl2::rect::Point::new((x as i32) + i, (flipped_y as i32) + j))?;
-                }
-            }
-        }
-        
-        Ok(())
-    }
-    
-    // Draw a filled circle using a simple approximation
-    fn draw_filled_circle(&self, canvas: &mut Canvas<Window>, center_x: i32, center_y: i32, radius: i32) -> Result<(), String> {
-        for x in (center_x - radius)..=(center_x + radius) {
-            for y in (center_y - radius)..=(center_y + radius) {
-                let dx = x - center_x;
-                let dy = y - center_y;
-                if dx * dx + dy * dy <= radius * radius {
-                    canvas.draw_point(sdl2::rect::Point::new(x, y))?;
-                }
-            }
-        }
         Ok(())
     }
 }
