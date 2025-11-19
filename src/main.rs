@@ -87,5 +87,19 @@ fn main() -> Result<(), String> {
         ::std::thread::sleep(Duration::from_millis(16));
     }
 
+    // Print stats to terminal when program closes
+    let (collisions, near_misses, active_cars, total_spawned) = car_manager.get_stats();
+    let (min_speed, max_speed, avg_speed) = car_manager.get_speed_stats();
+    
+    println!("\n=== Simulation Statistics ===");
+    println!("Collisions: {}", collisions);
+    println!("Near Misses: {}", near_misses);
+    println!("Active Cars: {}", active_cars);
+    println!("Total Spawned: {}", total_spawned);
+    println!("Min Speed: {:.1} px/s", min_speed);
+    println!("Max Speed: {:.1} px/s", max_speed);
+    println!("Avg Speed: {:.1} px/s", avg_speed);
+    println!("===========================\n");
+
     Ok(())
 }

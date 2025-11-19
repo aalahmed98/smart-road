@@ -17,3 +17,6 @@ Thumbs.db
 
 # SDL2 DLLs (since they're large and can be downloaded)
 *.dll
+
+# Project-specific files
+info.md
