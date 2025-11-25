@@ -26,6 +26,9 @@ pub struct CarManager<'a> {
     pub max_speed: f32,
     pub total_speed_sum: f32,
     pub speed_sample_count: u32,
+    // Crossing time statistics
+    pub min_crossing_time: f32,
+    pub max_crossing_time: f32,
     // Intersection capacity management
     pub intersection_capacity: usize,
 	// Spawn rate limiting
@@ -65,6 +68,9 @@ impl<'a> CarManager<'a> {
             max_speed: 0.0,
             total_speed_sum: 0.0,
             speed_sample_count: 0,
+            // Initialize crossing time statistics
+            min_crossing_time: f32::INFINITY,
+            max_crossing_time: 0.0,
             // Intersection capacity management
             intersection_capacity: 4,
 			// Spawn rate limiting
@@ -139,6 +145,15 @@ impl<'a> CarManager<'a> {
                         println!("ENTRY: Car {} entered intersection at game time {:.2}s", car.id, self.game_time);
                     }
                 } else if car.intersection_entry_time > 0.0 {
+                    // Car just exited intersection - calculate crossing time
+                    let crossing_time = self.game_time - car.intersection_entry_time;
+                    if crossing_time > 0.0 {
+                        // Update min and max crossing times
+                        self.min_crossing_time = self.min_crossing_time.min(crossing_time);
+                        self.max_crossing_time = self.max_crossing_time.max(crossing_time);
+                        println!("EXIT: Car {} exited intersection after {:.2}s", car.id, crossing_time);
+                    }
+                    
                     if !car.has_passed_intersection {
                         car.has_passed_intersection = true;
                     }
@@ -1456,6 +1471,16 @@ impl<'a> CarManager<'a> {
             0.0
         };
         (self.min_speed, self.max_speed, avg_speed)
+    }
+    
+    // Get crossing time statistics
+    pub fn get_crossing_time_stats(&self) -> (f32, f32) {
+        let min_time = if self.min_crossing_time == f32::INFINITY {
+            0.0
+        } else {
+            self.min_crossing_time
+        };
+        (min_time, self.max_crossing_time)
     }
     
     // Check if car is approaching intersection (within a certain distance threshold)

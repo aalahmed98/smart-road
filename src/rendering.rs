@@ -83,8 +83,11 @@ impl<'a> CarManager<'a> {
         // Get speed statistics
         let (min_speed, max_speed, avg_speed) = self.get_speed_stats();
         
-        // Draw background rectangle for stats
-        let stats_rect = Rect::new(10, 10, 300, 160);
+        // Get crossing time statistics
+        let (min_crossing_time, max_crossing_time) = self.get_crossing_time_stats();
+        
+        // Draw background rectangle for stats (increased height for crossing times)
+        let stats_rect = Rect::new(10, 10, 300, 200);
         canvas.set_draw_color(Color::RGBA(0, 0, 0, 150));
         canvas.fill_rect(stats_rect)?;
         
@@ -102,6 +105,10 @@ impl<'a> CarManager<'a> {
         self.draw_text(canvas, 20, 105, &format!("Min Speed: {:.1} px/s", min_speed))?;
         self.draw_text(canvas, 20, 125, &format!("Max Speed: {:.1} px/s", max_speed))?;
         self.draw_text(canvas, 20, 145, &format!("Avg Speed: {:.1} px/s", avg_speed))?;
+        
+        // Draw crossing time statistics
+        self.draw_text(canvas, 20, 165, &format!("Min Cross Time: {:.2}s", min_crossing_time))?;
+        self.draw_text(canvas, 20, 185, &format!("Max Cross Time: {:.2}s", max_crossing_time))?;
         
         Ok(())
     }
@@ -160,6 +167,7 @@ impl<'a> CarManager<'a> {
             'h' => [0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00],
             'i' => [0x18, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3C, 0x00],
             'l' => [0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00],
+            'm' => [0x00, 0x00, 0x63, 0x77, 0x7F, 0x6B, 0x63, 0x63],
             'n' => [0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00],
             'o' => [0x00, 0x00, 0x3C, 0x66, 0x66, 0x66, 0x3C, 0x00],
             'p' => [0x00, 0x00, 0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60],

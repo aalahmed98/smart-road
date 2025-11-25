@@ -90,6 +90,7 @@ fn main() -> Result<(), String> {
     // Print stats to terminal when program closes
     let (collisions, near_misses, active_cars, total_spawned) = car_manager.get_stats();
     let (min_speed, max_speed, avg_speed) = car_manager.get_speed_stats();
+    let (min_crossing_time, max_crossing_time) = car_manager.get_crossing_time_stats();
     
     println!("\n=== Simulation Statistics ===");
     println!("Collisions: {}", collisions);
@@ -99,6 +100,8 @@ fn main() -> Result<(), String> {
     println!("Min Speed: {:.1} px/s", min_speed);
     println!("Max Speed: {:.1} px/s", max_speed);
     println!("Avg Speed: {:.1} px/s", avg_speed);
+    println!("Min Crossing Time: {:.2}s", min_crossing_time);
+    println!("Max Crossing Time: {:.2}s", max_crossing_time);
     println!("===========================\n");
 
     Ok(())
